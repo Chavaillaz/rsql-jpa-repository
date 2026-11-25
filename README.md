@@ -38,6 +38,33 @@ The dependency is available in maven central (see badge for version):
 See the base library's [installation instructions](https://github.com/chavaillaz/light-jpa-repository#installation)
 for the Hibernate and static metamodel setup both artifacts rely on.
 
+### Snapshots
+
+Every push to `master` passing the code quality checks publishes its snapshot, under the version of its POM, to
+[GitHub Packages](https://github.com/chavaillaz/rsql-jpa-repository/packages), for an application to try a change
+before its release. Maven downloads the latest build of that version once it looks for a newer one: once a day,
+or at every build run with `-U`. GitHub asks for a token to download from it, even for a public package: a
+personal access token (classic) with the `read:packages` scope, which goes in the settings of Maven
+(`~/.m2/settings.xml`) under the identifier of the repository the application declares:
+
+```xml
+<repository>
+    <id>github-rsql-jpa-repository</id>
+    <url>https://maven.pkg.github.com/chavaillaz/rsql-jpa-repository</url>
+    <releases>
+        <enabled>false</enabled>
+    </releases>
+</repository>
+```
+
+```xml
+<server>
+    <id>github-rsql-jpa-repository</id>
+    <username>YOUR_GITHUB_USERNAME</username>
+    <password>YOUR_TOKEN</password>
+</server>
+```
+
 ## Usage
 
 Extend `RsqlRepository` instead of the base `Repository`, and `AbstractRsqlRepository` instead of
@@ -299,7 +326,9 @@ workflow runs the tests on PostgreSQL, SQL Server and Oracle too.
 A release is made by the maintainer, from a clean working tree: `sh release.sh` asks for the version, sets it
 in the POM, and pushes that commit as a tag of the same name, `master` keeping its snapshot version.
 Publishing a GitHub release for that tag then starts the [workflow](.github/workflows/maven-publish.yml)
-building, signing and publishing the artifacts to Maven Central.
+building, signing and publishing the artifacts to Maven Central, and publishing the JAR to GitHub Packages. The
+same workflow publishes the snapshot of `master` to GitHub Packages once the code quality checks pass on a push,
+and can be run by hand on a branch to publish the snapshot of that branch.
 
 ## License
 
