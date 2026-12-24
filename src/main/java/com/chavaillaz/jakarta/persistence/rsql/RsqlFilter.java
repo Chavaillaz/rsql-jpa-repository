@@ -24,8 +24,9 @@ import cz.jirutka.rsql.parser.ast.OrNode;
  * <p>
  * Everything a malformed filter is refused for is refused while the query is resolved, before any predicate is
  * built: an operator the {@link RsqlDialect dialect} does not hold, and a selector that names no attribute of the
- * entity or that reaches through an attribute having none. The arguments are read and the properties are navigated
- * while a predicate is built, which happens before any statement is issued.
+ * entity, that reaches through an attribute having none or that is nested over more than 10 attributes. The
+ * arguments are read and the properties are navigated while a predicate is built, which happens before any
+ * statement is issued.
  * <p>
  * A comparison reaching through an association or a collection is evaluated in a correlated {@code exists}
  * subquery of its own: an association is joined with an inner join, and a collection has its elements compared one

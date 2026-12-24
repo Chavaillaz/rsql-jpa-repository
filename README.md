@@ -122,11 +122,11 @@ attribute of the entity is reachable as is, nested and collection properties inc
 
 A selector is then resolved against the metamodel, attribute by attribute, and each of them is navigated as its
 kind requires: an association is joined, a collection has its elements compared one by one, and an embeddable is
-read on the spot, or joined when an association behind it has to be. A selector therefore reaches as deep as the
-model goes, such as `notes.coffee.roaster.name` through a collection and two associations, or `cupping.cuppedBy.name`
-through an embeddable, and every attribute of the elements of a collection is named on the elements themselves, such
-as the `blend.share` of a blend component. A selector naming an attribute the entity does not have, or reaching
-through an attribute that has none, such as `name.origin`, is rejected.
+read on the spot, or joined when an association behind it has to be. A selector therefore reaches up to 10 attributes
+deep into the model, such as `notes.coffee.roaster.name` through a collection and two associations, or
+`cupping.cuppedBy.name` through an embeddable, and every attribute of the elements of a collection is named on the
+elements themselves, such as the `blend.share` of a blend component. A selector naming an attribute the entity does
+not have, or reaching through an attribute that has none, such as `name.origin`, is rejected.
 
 An association or an embeddable named as the last attribute of a selector is compared as a whole, which only the
 `null` argument and the null operators do: `roaster==null` matches the entities having no roaster and
@@ -191,6 +191,9 @@ wrong result.
 
 - **A selector that is not searchable**, that names an attribute the entity does not have, or that reaches through
   an attribute having none, such as `name.origin`.
+- **A selector nested over more than 10 attributes**, as a sort refuses one: associations leading back to the entity,
+  as in `roaster.coffees.roaster.coffees.name`, would otherwise let a consumer repeat them until the joins of a few
+  kilobytes of selector exhaust the memory of the application.
 - **An operator the dialect does not hold**, which its parser refuses while the query is parsed.
 - **An argument its property cannot be read as**, such as `strength==strong`, `organic==yes`, which would otherwise
   be read as `false`, `roast==light`, a constant being named as it is declared, or an argument of a type no value is
