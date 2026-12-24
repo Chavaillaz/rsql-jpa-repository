@@ -1,9 +1,12 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.MAX_QUOTED_LENGTH;
+import static jakarta.persistence.criteria.JoinType.LEFT;
+import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
 
 import jakarta.persistence.criteria.From;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
 import jakarta.persistence.metamodel.ManagedType;
@@ -13,8 +16,14 @@ import jakarta.persistence.metamodel.SingularAttribute;
 import jakarta.persistence.metamodel.Type;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
+import org.hibernate.Version;
+import org.hibernate.metamodel.mapping.PluralAttributeMapping;
+import org.hibernate.metamodel.model.domain.spi.JpaMetamodelImplementor;
+import org.hibernate.sql.ast.SqlAstJoinType;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -57,14 +66,17 @@ final class PropertyPath {
 
     private final boolean managed;
 
+    private final boolean nestable;
+
     private final boolean joins;
 
-    private PropertyPath(String selector, List<Step> steps, Class<?> javaType, boolean plural, boolean managed) {
+    private PropertyPath(String selector, List<Step> steps, Class<?> javaType, boolean plural, boolean managed, boolean nestable) {
         this.selector = selector;
         this.steps = List.copyOf(steps);
         this.javaType = javaType;
         this.plural = plural;
         this.managed = managed;
+        this.nestable = nestable;
         this.joins = steps.stream().anyMatch(Step::joined);
     }
 
@@ -111,7 +123,7 @@ final class PropertyPath {
         }
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
-        return new PropertyPath(selector, steps(attributes), javaTypeOf(compared), compared instanceof PluralAttribute<?, ?, ?>, owner != null);
+        return new PropertyPath(selector, steps(attributes), javaTypeOf(compared), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
     }
 
     /**
@@ -178,6 +190,28 @@ final class PropertyPath {
         return List.of(steps);
     }
 
+    /**
+     * Tells whether each collection of a path can be looked up in a subquery starting from an entity or a join of the
+     * query it belongs to. Hibernate left joins a softly deleted collection whatever it is asked, which it does not
+     * support there, and its version 7.1 fails with a {@link ClassCastException} when it compares two queries holding a
+     * subquery that starts from a join, which it does to find the plan of a query it already ran.
+     *
+     * @param metamodel  The metamodel the attributes were looked up in
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
+     * @return {@code true} if the collections can be looked up that way, {@code false} otherwise
+     */
+    private static boolean isNestable(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        if (Version.getVersionString().startsWith("7.1.") || !(metamodel instanceof JpaMetamodelImplementor model)) {
+            return false;
+        }
+        return IntStream.range(0, attributes.size())
+                .filter(position -> attributes.get(position).isCollection())
+                .mapToObj(position -> attributes.subList(0, position + 1).stream().map(Attribute::getName).collect(joining(".")))
+                .allMatch(path -> model.getMappingMetamodel().getEntityDescriptor(entityType).findByPath(path) instanceof PluralAttributeMapping collection
+                        && collection.determineSqlJoinType(null, SqlAstJoinType.INNER, false) == SqlAstJoinType.INNER);
+    }
+
     private static boolean isEmbedded(Attribute<?, ?> attribute) {
         return attribute.getPersistentAttributeType() == Attribute.PersistentAttributeType.EMBEDDED;
     }
@@ -237,8 +271,7 @@ final class PropertyPath {
 
     /**
      * Tells whether the navigation joins anything, an association or a collection, in which case the comparison
-     * belongs in a correlated subquery of its own rather than in the query itself, see
-     * {@link RsqlFilter}.
+     * belongs in a correlated subquery rather than in the query itself, see {@link RsqlFilter}.
      *
      * @return {@code true} if the navigation joins anything, {@code false} otherwise
      */
@@ -256,14 +289,114 @@ final class PropertyPath {
     }
 
     /**
+     * Left joins the associations this path goes through before any collection. A comparison is about the very row of an
+     * association, whose join is therefore shared with the other comparisons reaching through it.
+     *
+     * @param root  The root the path starts from
+     * @param joins The associations joined on that root so far, by the attributes leading to them, to add the missing
+     *              ones to
+     * @return The join of the last of these associations, or the root itself when the path goes through none
+     */
+    From<?, ?> joinAssociations(From<?, ?> root, Map<List<?>, Join<?, ?>> joins) {
+        From<?, ?> from = root;
+        for (int position = 0; position < associations(); position++) {
+            From<?, ?> parent = from;
+            String name = steps.get(position).attribute().getName();
+            from = joins.computeIfAbsent(steps.subList(0, position + 1), path -> parent.join(name, LEFT));
+        }
+        return from;
+    }
+
+    /**
+     * Gets what is left of this path once its {@link #joinAssociations(From, Map) associations are joined}.
+     *
+     * @return The rest of this path, which joins nothing unless it leads to a collection
+     */
+    PropertyPath behindAssociations() {
+        return behind(associations());
+    }
+
+    /**
+     * Tells whether this path leads to a collection, which it goes through or whose elements are compared.
+     *
+     * @return {@code true} if the path leads to a collection, {@code false} otherwise
+     */
+    boolean leadsToCollection() {
+        return behindAssociations().joins();
+    }
+
+    /**
+     * Tells whether what this path goes through can be joined on a root other paths start from as well, a collection
+     * being looked up in a subquery from there. It is not where Hibernate does not support it, nor where an association
+     * leads to a single collection: its elements belong to every entity having that association, and PostgreSQL would
+     * read them again for each of these entities, until it has found enough of them for a page.
+     *
+     * @return {@code true} if the path can share a root, {@code false} if it needs one of its own
+     */
+    boolean sharesRoot() {
+        return !leadsToCollection() || (nestable && (associations() == 0 || behindCollection() != null));
+    }
+
+    /**
+     * Joins the first collection this path goes through, along with what leads to it.
+     *
+     * @param from The root or join the path starts from
+     * @return The join of the collection
+     */
+    Join<?, ?> joinCollection(From<?, ?> from) {
+        return (Join<?, ?>) navigate(from, steps.subList(0, collections().findFirst().orElseThrow() + 1));
+    }
+
+    /**
+     * Gets what is left of this path once its {@link #joinCollection(From) first collection is joined}, when it goes
+     * through another one from there to look up in a subquery.
+     *
+     * @return The rest of this path, or {@code null} when nothing is left to look up in another subquery
+     */
+    @Nullable PropertyPath behindCollection() {
+        return nestable && collections().count() > 1 ? behind(collections().findFirst().orElseThrow() + 1) : null;
+    }
+
+    private PropertyPath behind(int position) {
+        return new PropertyPath(selector, steps.subList(position, steps.size()), javaType, plural, managed, nestable);
+    }
+
+    /**
+     * Counts the attributes up to the last association this path goes through before any collection.
+     *
+     * @return The number of attributes, zero when the path goes through no association first
+     */
+    private int associations() {
+        int position = collections().findFirst().orElse(steps.size() - 1);
+        while (position > 0 && !steps.get(position - 1).attribute().isAssociation()) {
+            position--;
+        }
+        return position;
+    }
+
+    /**
+     * Gets the position of each collection this path goes through, the compared one, whose elements are compared
+     * rather than gone through, not being one of them.
+     *
+     * @return The corresponding positions, in order
+     */
+    private IntStream collections() {
+        return IntStream.range(0, steps.size() - 1).filter(index -> steps.get(index).attribute().isCollection());
+    }
+
+    /**
      * Navigates every attribute but the compared one, from the root or join a query hands over.
      *
      * @param from The root or join the path starts from
      * @return The path the compared attribute is read or joined from
      */
     Path<?> parent(From<?, ?> from) {
+        return navigate(from, steps.subList(0, steps.size() - 1));
+    }
+
+    private static Path<?> navigate(From<?, ?> from, List<Step> steps) {
         Path<?> path = from;
-        for (Step step : steps.subList(0, steps.size() - 1)) {
+        for (Step step : steps) {
             path = step.navigate(path);
         }
         return path;

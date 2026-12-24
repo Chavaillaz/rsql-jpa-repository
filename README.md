@@ -174,13 +174,19 @@ The `null` literal, whatever its case, stands for the absence of a value rather 
 
 An RSQL query is translated into a `Criteria` of the base library, which the repository applies exactly as one
 written by hand: a cursor query checks its ordering keys the same way, refusing a nullable one before the first page
-is read. Each comparison reaching through an association or a collection, such as `notes.flavour==Citrus`, is
-evaluated in a correlated `exists` subquery of its own rather than joined by the query itself. An entity with several
-matching children is therefore returned and counted once, without the `distinct` PostgreSQL and Oracle refuse to
-order on a joined attribute, and an entity with no associated row still matches the other alternatives of an OR,
-such as `roaster.name=="Kaldi Roasting",origin==Ethiopia` for a coffee from Ethiopia having no roaster. Each
-comparison is evaluated in a subquery of its own, so that two of them reaching through the same collection are
-satisfied by two different elements, as `notes.flavour==Citrus;notes.flavour==Floral` is by a coffee having both.
+is read. The comparisons reaching through an association or a collection, such as `notes.flavour==Citrus`, are
+evaluated in a correlated `exists` subquery rather than joined by the query itself. An entity with several matching
+children is therefore returned and counted once, without the `distinct` PostgreSQL and Oracle refuse to order on a
+joined attribute, and an entity with no associated row still matches the other alternatives of an OR, such as
+`roaster.name=="Kaldi Roasting",origin==Ethiopia` for a coffee from Ethiopia having no roaster.
+
+The comparisons combined by the same operator share that subquery, which joins each association once, however many of
+them reach through it. A collection is still looked up for each comparison on its own, so that two of them reaching
+through the same collection are satisfied by two different elements, as `notes.flavour==Citrus;notes.flavour==Floral`
+is by a coffee having both. One that goes from an association to a single collection, such as
+`roaster.coffees.origin==Panama`, keeps a subquery to itself: all the coffees of a roaster lead to the same collection,
+which would otherwise be read again for each of them until a page is full. So does an alternative of an OR reaching
+through a collection.
 
 ### Refused as a bad request
 
@@ -262,8 +268,10 @@ The `RsqlComparison` a `ComparisonPredicate` is given holds everything the predi
 builder, the query the predicate belongs to, the path of the compared property, its type, the arguments as the
 consumer sent them and the values they are read as. The property is navigated and the arguments are read on demand,
 so that an operator comparing something else, such as the size of the collection its `parent()` and `attribute()`
-name, is free to do so. Building a `like` through `pattern(String)` keeps the limit on the wildcards a pattern may
-hold, and `unsupported()` refuses a comparison as the bad request it is.
+name, is free to do so. Once it reaches through an association or a collection, a comparison of your own operator is
+evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. Building a
+`like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold, and `unsupported()` refuses a
+comparison as the bad request it is.
 
 The parser of the dialect accepts exactly its operators, so that one it does not know is refused while the query is
 parsed. Registering an argument type leaves the reading of every other one untouched, along with the checks applying
