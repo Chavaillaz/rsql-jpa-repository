@@ -177,6 +177,16 @@ public final class RsqlDialect {
     }
 
     /**
+     * Tells whether this dialect holds a predicate, whichever operator builds it.
+     *
+     * @param predicate The predicate to look for
+     * @return {@code true} if one of the operators of this dialect builds it, {@code false} otherwise
+     */
+    boolean holds(ComparisonPredicate predicate) {
+        return predicates.containsValue(predicate);
+    }
+
+    /**
      * Gets the parser reading the arguments of the comparisons as the type of their property.
      *
      * @return The parser of the arguments
