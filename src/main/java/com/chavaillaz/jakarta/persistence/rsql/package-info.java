@@ -5,9 +5,10 @@
  * {@link com.chavaillaz.jakarta.persistence.rsql.RsqlFilter} is the whole of it: it resolves a parsed query
  * against the metamodel of an entity and builds the predicate of that query on whichever root it is given,
  * evaluating the comparisons reaching through an association or a collection in correlated {@code exists}
- * subqueries. A selector reaches up to 10 attributes deep into the model, each of them being navigated as its kind
- * requires, and a malformed filter is refused as the {@link java.lang.IllegalArgumentException} an API consumer is
- * answered a {@code 400 Bad Request} to, never as a failed statement or a silently wrong result.
+ * subqueries, or joining the associations on that root where the query allows it. A selector reaches up to 10
+ * attributes deep into the model, each of them being navigated as its kind requires, and a malformed filter is
+ * refused as the {@link java.lang.IllegalArgumentException} an API consumer is answered a {@code 400 Bad Request} to,
+ * never as a failed statement or a silently wrong result.
  * <p>
  * {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect} is the RSQL a filter is written in: the comparison
  * operators it may use, the {@link com.chavaillaz.jakarta.persistence.rsql.ComparisonPredicate predicate} each of

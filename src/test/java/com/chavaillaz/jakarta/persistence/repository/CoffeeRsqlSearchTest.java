@@ -11,9 +11,11 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDA
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coffee;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 import jakarta.persistence.EntityManager;
 import java.util.List;
@@ -22,6 +24,7 @@ import java.util.function.Function;
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import cz.jirutka.rsql.parser.ast.Node;
+import org.hibernate.query.restriction.Restriction;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,6 +34,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity_;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeRepositoryJpa;
 import com.chavaillaz.jakarta.persistence.repository.example.Coffees;
 import com.chavaillaz.jakarta.persistence.repository.example.Roast;
@@ -153,6 +157,51 @@ class CoffeeRsqlSearchTest extends HibernateTest {
         assertThat(statements())
                 .as("select distinct ... order by roaster.name is rejected by PostgreSQL and Oracle")
                 .noneMatch(sql -> sql.toLowerCase().contains("distinct"));
+    }
+
+    @Test
+    @DisplayName("joins an association once on the query itself, whatever reaches through it")
+    void joinsAnAssociationOnTheQuery() {
+        String rsql = "roaster==\"Moka Brothers\",roaster==Kaldi*,strength=gt=9";
+        recordStatements();
+
+        PaginationResult<CoffeeEntity> result = withRepository(repository -> repository.search(rsql, 0, 2, Sort.parse("name")));
+
+        assertThat(namesOf(result)).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU);
+        assertThat(result.totalItems()).isEqualTo(7);
+        assertThat(statements())
+                .as("the count and the page, neither of which reads the coffees or their roasters again")
+                .hasSize(2)
+                .allSatisfy(sql -> assertThat(sql).doesNotContain("exists").containsOnlyOnce(" roaster "));
+
+        PaginationResult<CoffeeEntity> sorted = withRepository(repository -> repository.search(rsql, 0, 2, Sort.parse("roaster,name")));
+
+        assertThat(namesOf(sorted)).as("Kaldi Roasting first, sorted on the association joined by the filter").containsExactly(HARRAR, SIDAMO);
+    }
+
+    /**
+     * Oracle joins the subqueries of the alternatives of an OR at once, unless one of them is about an association joined
+     * on the query: it then runs the subqueries for each coffee it reads.
+     */
+    @Test
+    @DisplayName("joins nothing on a query having to look a collection up for another alternative")
+    void joinsNoAlternativeToACollection() {
+        recordStatements();
+
+        assertThat(countAll("strength=gt=9,(roaster==Kaldi*,(notes==Jasmine;strength==3)),roaster==Nobody")).isEqualTo(4);
+
+        assertThat(statements()).singleElement(STRING)
+                .containsOnlyOnce(" roaster ")
+                .satisfies(sql -> assertThat(substringBefore(sql, "exists")).doesNotContain(" join "));
+    }
+
+    @Test
+    @DisplayName("matches nothing behind an association that is not set, not even null")
+    void matchesNothingBehindAnUnsetAssociation() {
+        persist(coffee("Xigera"));
+
+        assertThat(searchAll("roaster==null")).as("the name of a roaster Xigera does not have").isEmpty();
+        assertThat(countAll("roaster=out=(),roaster==null")).as("every coffee but Xigera").isEqualTo(7);
     }
 
     @Test
@@ -366,6 +415,34 @@ class CoffeeRsqlSearchTest extends HibernateTest {
         assertThatThrownBy(() -> withRepository(repository -> repository.count("name=like=G*")))
                 .as("where the default dialect knows no such operator, and its parser refuses it")
                 .isInstanceOf(cz.jirutka.rsql.parser.RSQLParserException.class);
+    }
+
+    @Test
+    @DisplayName("applies the criteria of a repository translating the queries itself")
+    void honoursTheCriteriaOfTheRepository() {
+        String rsql = "roaster==\"Moka Brothers\",origin==" + ETHIOPIA;
+
+        List<CoffeeEntity> coffees = withRepository(OrganicRepositoryJpa.class, repository -> repository.search(rsql));
+        long count = withRepository(OrganicRepositoryJpa.class, repository -> repository.count(rsql));
+
+        assertThat(namesOf(coffees)).as("none of the coffees of Moka Brothers is organic").containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+        assertThat(count).isEqualTo(3);
+    }
+
+    /**
+     * Restricts whatever the API consumers search for to the coffees they are allowed to see.
+     */
+    private static class OrganicRepositoryJpa extends CoffeeRepositoryJpa {
+
+        OrganicRepositoryJpa(EntityManager entityManager) {
+            super(entityManager);
+        }
+
+        @Override
+        protected Criteria<CoffeeEntity> toCriteria(Node rsqlNode) {
+            return Criteria.allOf(super.toCriteria(rsqlNode), Criteria.of(Restriction.equal(CoffeeEntity_.organic, true)));
+        }
+
     }
 
     /**

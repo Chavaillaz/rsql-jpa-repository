@@ -5,6 +5,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.BOUR
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.ETHIOPIA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.GEISHA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.HARRAR;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.KONA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDAMO;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
@@ -89,6 +90,26 @@ class CoffeeRsqlCursorTest extends HibernateTest {
 
         CursorResult<CoffeeEntity> second = searchPage(rsql, first.next(), 3, Sort.NONE);
         assertThat(namesOf(second)).containsExactly(YIRGACHEFFE);
+    }
+
+    @Test
+    @DisplayName("scrolls through an RSQL query joining an association once on the query itself")
+    void scrollsThroughAnAssociationJoin() {
+        String rsql = "roaster==\"Moka Brothers\",roaster==Nobody";
+        recordStatements();
+
+        CursorResult<CoffeeEntity> first = searchPage(rsql, null, 3, Sort.NONE);
+        assertThat(namesOf(first)).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA);
+
+        CursorResult<CoffeeEntity> second = searchPage(rsql, first.next(), 3, Sort.NONE);
+        assertThat(namesOf(second)).containsExactly(KONA);
+
+        assertThat(statements()).noneMatch(sql -> sql.contains("exists"));
+        assertThat(statements())
+                .filteredOn(sql -> sql.contains(" roaster "))
+                .as("the statements of both pages, the second one being free to read the coffee it starts from first")
+                .hasSize(2)
+                .allSatisfy(sql -> assertThat(sql).containsOnlyOnce(" roaster "));
     }
 
     @Test

@@ -11,12 +11,14 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRG
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coffee;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Order;
@@ -28,6 +30,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 import cz.jirutka.rsql.parser.RSQLParserException;
@@ -252,6 +255,22 @@ class RsqlQueriesTest extends HibernateTest {
         assertThat(count("roaster.name==null,roaster.country=null=")).isZero();
         assertThat(count("roaster.name=out=();roaster.country=out=(Panama)")).as("every coffee but Xigera").isEqualTo(7);
         assertThat(names("roaster.name==null,roaster.country==Panama,name==Xigera")).containsExactly("Xigera");
+    }
+
+    /**
+     * Hibernate locks the entities of a query holding an outer join in a further statement, which does not check again
+     * that they still match, so that two workers could claim the same one.
+     */
+    @Test
+    @DisplayName("joins nothing on a query taking a lock")
+    void joinsNothingOnALockedQuery() {
+        Optional<CoffeeEntity> claimed = withCriteria("roaster.name==\"Moka Brothers\",roaster.name==Nobody", (context, criteria) ->
+                queries().first(context, null, criteria, Sort.NONE, LockModeType.PESSIMISTIC_WRITE));
+
+        assertThat(claimed).map(CoffeeEntity::getName).contains(BLUE_MOUNTAIN);
+        assertThat(statements())
+                .isNotEmpty()
+                .allSatisfy(sql -> assertThat(substringBefore(sql, "exists")).doesNotContain(" join "));
     }
 
     @Test

@@ -174,19 +174,19 @@ The `null` literal, whatever its case, stands for the absence of a value rather 
 
 An RSQL query is translated into a `Criteria` of the base library, which the repository applies exactly as one
 written by hand: a cursor query checks its ordering keys the same way, refusing a nullable one before the first page
-is read. The comparisons reaching through an association or a collection, such as `notes.flavour==Citrus`, are
-evaluated in a correlated `exists` subquery rather than joined by the query itself. An entity with several matching
-children is therefore returned and counted once, without the `distinct` PostgreSQL and Oracle refuse to order on a
-joined attribute, and an entity with no associated row still matches the other alternatives of an OR, such as
+is read. A search or a count left joins each association once, however many comparisons reach through it, so that an
+entity with no associated row still matches the other alternatives of an OR, such as
 `roaster.name=="Kaldi Roasting",origin==Ethiopia` for a coffee from Ethiopia having no roaster.
 
-The comparisons combined by the same operator share that subquery, which joins each association once, however many of
-them reach through it. A collection is still looked up for each comparison on its own, so that two of them reaching
-through the same collection are satisfied by two different elements, as `notes.flavour==Citrus;notes.flavour==Floral`
-is by a coffee having both. One that goes from an association to a single collection, such as
-`roaster.coffees.origin==Panama`, keeps a subquery to itself: all the coffees of a roaster lead to the same collection,
-which would otherwise be read again for each of them until a page is full. So does an alternative of an OR reaching
-through a collection.
+A collection, such as the one of `notes.flavour==Citrus`, is looked up in a correlated `exists` subquery rather than
+joined by the query itself. An entity with several matching children is therefore returned and counted once, without
+the `distinct` PostgreSQL and Oracle refuse to order on a joined attribute. Each comparison has a subquery of its own,
+so that two of them reaching through the same collection are satisfied by two different elements, as
+`notes.flavour==Citrus;notes.flavour==Floral` is by a coffee having both. An association leading to a single
+collection, as in `roaster.coffees.origin==Panama`, is joined in that subquery too: all the coffees of a roaster lead
+to the same collection, which would otherwise be read again for each of them until a page is full. Next to an
+alternative reaching through a collection, the other ones of an OR have their associations joined in a subquery as
+well, which a database can evaluate along with that of the collection.
 
 ### Refused as a bad request
 
@@ -239,6 +239,10 @@ public PaginationResult<CoffeeEntity> searchFromOrigin(String origin, String rsq
     return search(Restriction.equal(CoffeeEntity_.origin, origin), toCriteria(parse(rsql)), pageable);
 }
 ```
+
+These criteria can restrict any query, a deletion or one taking a lock included, since they join nothing on it: the
+comparisons reaching through an association are evaluated in an `exists` subquery as well, a single one for those
+combined by the same operator.
 
 ## Extending the dialect
 
@@ -295,6 +299,10 @@ CriteriaQuery<CoffeeEntity> query = criteriaBuilder.createQuery(CoffeeEntity.cla
 Root<CoffeeEntity> root = query.from(CoffeeEntity.class);
 query.where(filter.toPredicate(criteriaBuilder, query, root));
 ```
+
+A query which neither takes a lock nor updates or deletes anything can be restricted with `toJoinedPredicate`
+instead. It matches the very same entities, but left joins the associations on that root, as a search or a count of a
+repository does, rather than reading the entity again in a subquery.
 
 Pass a dialect and the resolution of the selectors into entity attribute paths to the five argument overload, which
 is what `AbstractRsqlRepository` does with the searchable properties of a repository. A resolution refuses a
