@@ -225,7 +225,7 @@ class RsqlQueriesTest extends HibernateTest {
             "roaster.coffees.notes.flavour==Jasmine          : 4",
             "notes.coffee.roaster.coffees.notes.flavour==Nutty : 4",
     })
-    @DisplayName("filters through a selector of any depth")
+    @DisplayName("filters through a selector of any allowed depth")
     void filtersThroughAnyDepth(String rsql, long expected) {
         assertThat(count(rsql)).isEqualTo(expected);
         assertThat(search(rsql).items()).hasSize((int) expected);
@@ -320,6 +320,30 @@ class RsqlQueriesTest extends HibernateTest {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> count(selector + "==Kaldi"))
                 .withMessage("Cannot filter on unknown property " + selector);
+    }
+
+    /**
+     * The roaster of a coffee leads back to its coffees, so that a consumer can repeat the two for as long as a
+     * query parameter goes, each time joining both tables once more.
+     */
+    @Test
+    @DisplayName("rejects a selector nested deeper than a join chain may go, before navigating any of its attributes")
+    void rejectsATooDeeplyNestedSelector() {
+        String roundTrip = "roaster.coffees.";
+
+        assertThat(count(roundTrip.repeat(4) + "roaster.name==\"Kaldi Roasting\"")).as("10 attributes").isEqualTo(3);
+        assertThatIllegalArgumentException()
+                .as("11 attributes")
+                .isThrownBy(() -> count(roundTrip.repeat(5) + "name==" + GEISHA))
+                .withMessage("Cannot filter on property %sname: nested over more than 10 attributes", roundTrip.repeat(5));
+        assertThatIllegalArgumentException()
+                .as("16 KB exhausted the heap, before any statement was issued")
+                .isThrownBy(() -> count(roundTrip.repeat(1000) + "name==" + GEISHA))
+                .withMessage("Cannot filter on property %s...: nested over more than 10 attributes", roundTrip.repeat(7).substring(0, 97));
+        assertThatIllegalArgumentException()
+                .as("whether or not the attributes exist, none of them being looked up")
+                .isThrownBy(() -> count("father.".repeat(10) + "name==" + GEISHA))
+                .withMessageEndingWith("nested over more than 10 attributes");
     }
 
     /**

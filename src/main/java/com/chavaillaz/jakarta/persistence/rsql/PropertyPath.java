@@ -39,6 +39,14 @@ final class PropertyPath {
      */
     private static final Pattern NESTING_PATTERN = Pattern.compile(Pattern.quote("."));
 
+    /**
+     * The number of attributes a selector may be nested over, each one but the last being navigated with a join: a
+     * selector comes from the API consumers, and associations leading back to the entity, such as the roaster of a
+     * coffee and the coffees of a roaster, would otherwise let a selector repeating them join the same tables once
+     * per attribute it names, until the stack or the heap of the application is exhausted.
+     */
+    private static final int MAX_ATTRIBUTES = 10;
+
     private final String selector;
 
     private final List<Step> steps;
@@ -69,9 +77,9 @@ final class PropertyPath {
      * @param property   The entity attribute path the selector resolves to, dot separated, or {@code null} when
      *                   the resolution returned nothing for it
      * @return The corresponding resolved path
-     * @throws IllegalArgumentException if the resolution named no path, or if the path names an attribute the
-     *                                  entity does not have, or reaches through an attribute that has none, such
-     *                                  as a basic one
+     * @throws IllegalArgumentException if the resolution named no path, or if the path is nested over more than
+     *                                  {@value #MAX_ATTRIBUTES} attributes, names an attribute the entity does not
+     *                                  have, or reaches through an attribute that has none, such as a basic one
      */
     static PropertyPath resolve(Metamodel metamodel, Class<?> entityType, String selector, @Nullable String property) {
         if (property == null) {
@@ -83,6 +91,11 @@ final class PropertyPath {
         if (names.length == 0) {
             // The selector was made of nothing but separators, such as a single dot
             throw unknown(selector);
+        }
+        if (names.length > MAX_ATTRIBUTES) {
+            // Refused before a single attribute is looked up, see MAX_ATTRIBUTES
+            throw new IllegalArgumentException("Cannot filter on property %s: nested over more than %d attributes"
+                    .formatted(abbreviate(selector, MAX_QUOTED_LENGTH), MAX_ATTRIBUTES));
         }
 
         List<Attribute<?, ?>> attributes = new ArrayList<>(names.length);
