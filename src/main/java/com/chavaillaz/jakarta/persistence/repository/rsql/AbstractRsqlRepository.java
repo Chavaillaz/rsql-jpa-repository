@@ -74,7 +74,7 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
         if (isBlank(rsql)) {
             return findAll(pageable);
         }
-        return queries().search(context(), null, toCriteria(parse(rsql)), pageable);
+        return queries().search(context(), null, toJoinedCriteria(parse(rsql)), pageable);
     }
 
     @Override
@@ -82,7 +82,7 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
         if (isBlank(rsql)) {
             return findAll(cursor);
         }
-        return queries().scroll(context(), null, toCriteria(parse(rsql)), cursor);
+        return queries().scroll(context(), null, toJoinedCriteria(parse(rsql)), cursor);
     }
 
     @Override
@@ -101,7 +101,19 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
      * @throws IllegalArgumentException if the query is one the entities cannot be filtered with
      */
     protected long count(Node rsqlNode) {
-        return queries().count(context(), null, toCriteria(rsqlNode));
+        return queries().count(context(), null, toJoinedCriteria(rsqlNode));
+    }
+
+    /**
+     * Translates an RSQL query for a search or a count of this repository, which selects or counts nothing but the
+     * matching entities without any lock, so that the associations of the query are joined on it.
+     *
+     * @param rsqlNode The parsed RSQL query
+     * @return The corresponding criteria, the ones of a repository translating the query itself as they are
+     */
+    private Criteria<E> toJoinedCriteria(Node rsqlNode) {
+        Criteria<E> criteria = toCriteria(rsqlNode);
+        return criteria instanceof RsqlCriteria<E> rsqlCriteria ? rsqlCriteria.joined() : criteria;
     }
 
     /**
@@ -125,6 +137,9 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
     /**
      * Translates an RSQL query into criteria, which a repository method can also combine with a restriction or
      * criteria of its own, such as {@code search(restriction, toCriteria(parse(rsql)), pageable)}.
+     * <p>
+     * The criteria join nothing on the query they restrict, which can therefore take a lock or delete the entities.
+     * A search or a count of this repository does neither, and joins the associations of the RSQL query instead.
      *
      * @param rsqlNode The parsed RSQL query
      * @return The corresponding criteria

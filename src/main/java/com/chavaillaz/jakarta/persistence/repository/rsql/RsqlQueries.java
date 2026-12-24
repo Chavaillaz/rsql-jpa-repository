@@ -88,7 +88,7 @@ public class RsqlQueries<E> {
 
     /**
      * Translates an RSQL query into criteria, its selectors being resolved on the spot and its predicate being
-     * built on whichever root a query applies the criteria to.
+     * built on whichever root a query applies the criteria to, without joining anything on it.
      * <p>
      * A selector is resolved against the searchable properties of the repository and then against the metamodel,
      * and the operator of every comparison is looked up in the dialect, so that a malformed filter is refused as
@@ -112,8 +112,7 @@ public class RsqlQueries<E> {
                 dialect,
                 selector -> ordering.resolveProperty(context, selector));
 
-        // Criteria build their predicate on the very same arguments as a filter
-        return filter::toPredicate;
+        return new RsqlCriteria<>(filter);
     }
 
 }

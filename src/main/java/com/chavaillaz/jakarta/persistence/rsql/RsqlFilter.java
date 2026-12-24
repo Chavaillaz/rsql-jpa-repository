@@ -24,6 +24,7 @@ import cz.jirutka.rsql.parser.ast.LogicalNode;
 import cz.jirutka.rsql.parser.ast.Node;
 import cz.jirutka.rsql.parser.ast.OrNode;
 import cz.jirutka.rsql.parser.ast.RSQLVisitor;
+import org.hibernate.query.criteria.JpaTreatedPath;
 
 /**
  * An RSQL query resolved against the model of an entity, ready to build its predicate on whichever root a query
@@ -50,6 +51,9 @@ import cz.jirutka.rsql.parser.ast.RSQLVisitor;
  * to no further one: every entity having that association shares the elements, which are joined there rather than
  * looked up again for each of these entities until a page is full. So is any comparison leading to a collection
  * within an alternative of an OR, or to a softly deleted one.
+ * <p>
+ * The associations can also be joined on the very root of a query that allows it, as a search or a count does, see
+ * {@link #toJoinedPredicate(CriteriaBuilder, CommonAbstractCriteria, Root)}.
  * <p>
  * A filter is immutable and holds nothing of a query, so that it can be built once per expression and applied to
  * any root of the entity it was resolved for:
@@ -160,7 +164,12 @@ public final class RsqlFilter<E> {
                     int position = (int) operands.stream().takeWhile(operand -> !operand.shared()).count();
                     nested.add(position, inSubquery(entityType, combined(shared, operator)));
                 }
-                return new ResolvedNode<>(combined(joined, operator), combined(nested, operator), shared.size() == operands.size());
+
+                // Oracle joins the subqueries of all the alternatives of an OR at once, but runs them for each row it
+                // reads as soon as one of the alternatives is about an association joined next to them
+                boolean subquery = operands.stream().anyMatch(ResolvedNode::subquery);
+                boolean apart = subquery && node instanceof OrNode;
+                return new ResolvedNode<>(combined(apart ? nested : joined, operator), combined(nested, operator), shared.size() == operands.size(), subquery);
             }
 
         }, false);
@@ -247,7 +256,7 @@ public final class RsqlFilter<E> {
 
         Filter<E> filter = (criteriaBuilder, query, root, joins) -> comparison.toPredicate(property, criteriaBuilder, query, root);
         if (!property.joins()) {
-            return new ResolvedNode<>(filter, filter, false);
+            return new ResolvedNode<>(filter, filter, false, false);
         }
         // The predicate of an application is free to join anything else, and Hibernate joins the row of an association
         // compared as a whole where its foreign key does not tell whether there is one
@@ -257,7 +266,7 @@ public final class RsqlFilter<E> {
         Filter<E> joined = (criteriaBuilder, query, root, joins) -> comparison.toJoinedPredicate(property, criteriaBuilder, query, root, joins);
         // Several collections are looked up one inside the other, rather than joined next to each other
         Filter<E> nested = inSubquery(entityType, free || property.behindCollection() == null ? filter : joined);
-        return new ResolvedNode<>(shared ? joined : nested, nested, shared);
+        return new ResolvedNode<>(shared ? joined : nested, nested, shared, free || property.leadsToCollection());
     }
 
     /**
@@ -271,7 +280,10 @@ public final class RsqlFilter<E> {
 
     /**
      * Builds the predicate of this filter on the given root, reading the arguments of its comparisons and
-     * navigating their properties, which may be called as often as a query applies its criteria.
+     * navigating their properties, which may be called as often as a query applies its criteria. Nothing is joined on
+     * that root, so that the predicate can restrict any query, a deletion or one taking a lock included. Hibernate
+     * itself still joins the row of an association of the entity compared as a whole, where its foreign key does not
+     * tell whether there is one.
      *
      * @param criteriaBuilder The builder to create the predicate with
      * @param query           The query or deletion the predicate restricts, which the subquery of a comparison
@@ -283,6 +295,38 @@ public final class RsqlFilter<E> {
      */
     public Predicate toPredicate(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root) {
         return filter.nested().toPredicate(criteriaBuilder, query, root, Map.of());
+    }
+
+    /**
+     * Builds the predicate of this filter on a root it is free to join, which matches the very entities
+     * {@link #toPredicate(CriteriaBuilder, CommonAbstractCriteria, Root) the other one} does: the associations its
+     * comparisons reach through are left joined on that root, once each, rather than in a subquery reading the
+     * entity again. A collection is still looked up in a subquery, so that no entity is repeated, and next to such an
+     * alternative of an OR, the associations of the other ones are joined in a subquery as well.
+     * <p>
+     * Only a query selecting or counting entities can be restricted with it. An update or a deletion joins nothing in
+     * JPA, and Hibernate may lock the entities of a query holding an outer join in a further statement, which does not
+     * check again that they match.
+     *
+     * @param criteriaBuilder The builder to create the predicate with
+     * @param query           The query the predicate restricts, which takes no lock
+     * @param root            The root of the filtered entity to build the predicate on
+     * @return The corresponding predicate
+     * @throws IllegalArgumentException if an argument of the query is no valid value of the property it is
+     *                                  compared to, or if a comparison is one the persistence provider refuses
+     */
+    public Predicate toJoinedPredicate(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root) {
+        if (root.isCorrelated() || root instanceof JpaTreatedPath<?, ?>) {
+            // The subquery of a collection would lose the table or the type of the entity when starting from there
+            return toPredicate(criteriaBuilder, query, root);
+        }
+
+        Map<List<?>, Join<?, ?>> joins = new HashMap<>();
+        Predicate predicate = filter.joined().toPredicate(criteriaBuilder, query, root, joins);
+        // Hibernate would otherwise take such a join for the one fetching its association, and compare the latter as a
+        // whole by the row found, which may be missing or hidden, rather than by the foreign key
+        joins.values().forEach(join -> join.on(criteriaBuilder.conjunction()));
+        return predicate;
     }
 
     /**
@@ -310,12 +354,13 @@ public final class RsqlFilter<E> {
      * The resolved form of a node of an RSQL query, which is evaluated on a root it is free to join, such as the one
      * of a subquery, or on one it has to leave as it is.
      *
-     * @param <E>    The type of the filtered entity
-     * @param joined The filter left joining the root it is given
-     * @param nested The filter joining nothing on the root it is given, but in a subquery
-     * @param shared {@code true} if the node needs nothing but a root to join, which it can share with other nodes
+     * @param <E>      The type of the filtered entity
+     * @param joined   The filter left joining the root it is given
+     * @param nested   The filter joining nothing on the root it is given, but in a subquery
+     * @param shared   {@code true} if the node needs nothing but a root to join, which it can share with other nodes
+     * @param subquery {@code true} if a comparison of the node is evaluated in a subquery, even on a root to join
      */
-    private record ResolvedNode<E>(Filter<E> joined, Filter<E> nested, boolean shared) {
+    private record ResolvedNode<E>(Filter<E> joined, Filter<E> nested, boolean shared, boolean subquery) {
 
     }
 
