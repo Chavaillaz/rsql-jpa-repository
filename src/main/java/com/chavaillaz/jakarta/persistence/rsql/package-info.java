@@ -12,10 +12,10 @@
  * <p>
  * {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect} is the RSQL a filter is written in: the comparison
  * operators it may use, the {@link com.chavaillaz.jakarta.persistence.rsql.ComparisonPredicate predicate} each of
- * them builds from the {@link com.chavaillaz.jakarta.persistence.rsql.RsqlComparison comparison} it is given, and
- * the {@link com.chavaillaz.jakarta.persistence.rsql.ArgumentParser parser} reading the arguments. It also parses
- * the queries, guarding the stack of the RSQL parser, and is where an operator or an argument type of an
- * application is registered.
+ * them builds from the {@link com.chavaillaz.jakarta.persistence.rsql.RsqlComparison comparison} it is given, the
+ * {@link com.chavaillaz.jakarta.persistence.rsql.ArgumentParser parser} reading the arguments, and how many
+ * attributes a query may name. It also parses the queries, guarding the stack of the RSQL parser, and is where an
+ * operator or an argument type of an application is registered.
  * <p>
  * The {@code rsql-jpa-repository} artifact ships the
  * {@link com.chavaillaz.jakarta.persistence.repository.rsql.RsqlRepository repositories} built on top of this

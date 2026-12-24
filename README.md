@@ -212,6 +212,13 @@ wrong result.
   the nanoseconds of a `long` is refused for the same reason.
 - **A comparison ordering a property nothing orders**, such as `roaster=gt=null` on an association.
 - **A collection of entities or embeddables compared as a whole**, `null` included, such as `roaster.coffees==null`.
+- **An expression naming more than 100 attributes**, unless the dialect allows another number of them, since a few
+  kilobytes are enough to send thousands of comparisons. An attribute counts one, and four times as much for each
+  collection its selector goes through before it: `roaster.name==Kaldi` counts 2 and `notes.flavour==Citrus` 5, as does
+  `certifications==Organic`, whose elements are compared. A comparison counts once however many arguments it has, so
+  that `origin=in=(Ethiopia,Panama)` counts 1 where `origin==Ethiopia,origin==Panama` counts 2. An association compared
+  as a whole, such as `notes.coffee==null`, and an operator of your own count four times as much once they reach
+  through something.
 - **An expression nesting its parentheses deeper than `RsqlDialect.MAX_NESTING_DEPTH`** levels, refused
   before the parser recurses into them, since a few kilobytes of parentheses are otherwise enough to overflow the
   stack of the parser, of the translation and of the persistence provider alike.
@@ -247,8 +254,9 @@ combined by the same operator.
 ## Extending the dialect
 
 `RsqlDialect` is the RSQL a repository accepts: the comparison operators its queries may use, the predicate each of
-them builds and how the arguments of a comparison are read. It is immutable, each `with` method returning a new one,
-and `rsqlDialect()` is the hook handing it over to the parsing and the translation of every query:
+them builds, how the arguments of a comparison are read and how many attributes a query may name. It is immutable,
+each `with` method returning a new one, and `rsqlDialect()` is the hook handing it over to the parsing and the
+translation of every query:
 
 ```java
 private static final ComparisonOperator LIKE = new ComparisonOperator("=like=", Arity.nary(1));
@@ -260,7 +268,9 @@ private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT
         // A value type of the application, which no valueOf(String) reads
         .withArgumentType(Money.class, Money::parse)
         // An operator the API consumers are not offered
-        .withoutOperator(RSQLOperators.NOT_IN);
+        .withoutOperator(RSQLOperators.NOT_IN)
+        // The number of attributes a query may name, 100 by default
+        .withMaxAttributes(20);
 
 @Override
 protected RsqlDialect rsqlDialect() {

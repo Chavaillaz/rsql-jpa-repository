@@ -11,6 +11,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRG
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coffee;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
+import static java.util.Collections.nCopies;
 import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
@@ -61,6 +62,7 @@ import com.chavaillaz.jakarta.persistence.repository.example.Coffees;
 import com.chavaillaz.jakarta.persistence.repository.example.Roast;
 import com.chavaillaz.jakarta.persistence.repository.example.RoasterEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.TastingNoteEntity;
+import com.chavaillaz.jakarta.persistence.rsql.ArgumentParser;
 import com.chavaillaz.jakarta.persistence.rsql.RsqlComparison;
 import com.chavaillaz.jakarta.persistence.rsql.RsqlDialect;
 
@@ -436,8 +438,9 @@ class RsqlQueriesTest extends HibernateTest {
     @DisplayName("rejects a selector nested deeper than a join chain may go, before navigating any of its attributes")
     void rejectsATooDeeplyNestedSelector() {
         String roundTrip = "roaster.coffees.";
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withMaxAttributes(Integer.MAX_VALUE);
 
-        assertThat(count(roundTrip.repeat(4) + "roaster.name==\"Kaldi Roasting\"")).as("10 attributes").isEqualTo(3);
+        assertThat(countWith(dialect, roundTrip.repeat(4) + "roaster.name==\"Kaldi Roasting\"")).as("10 attributes").isEqualTo(3);
         assertThatIllegalArgumentException()
                 .as("11 attributes")
                 .isThrownBy(() -> count(roundTrip.repeat(5) + "name==" + GEISHA))
@@ -814,6 +817,52 @@ class RsqlQueriesTest extends HibernateTest {
                 .isThrownBy(() -> countWith(dialect, "strength=in=(5)"))
                 .withMessage("Cannot filter on property strength with argument '5', read as no value at all");
         assertThat(count("strength==null")).as("where the null literal is still read as nothing").isZero();
+    }
+
+    /**
+     * A comparison takes a few characters to send, and the more collections it goes through, the more a database may
+     * have to read for each entity it filters.
+     */
+    @ParameterizedTest(name = "{0} counts {1}")
+    @CsvSource(delimiter = ':', value = {
+            "strength=gt=1                         : 1",
+            "roaster.name==\"Moka Brothers\"       : 2",
+            "notes.flavour=in=(Citrus,Floral)      : 5",
+            "certifications==Organic               : 5",
+            "roaster.coffees.notes.flavour==Citrus : 22",
+            "notes.coffee==null                    : 20"
+    })
+    @DisplayName("rejects a query naming more than 100 attributes, one counting four times as much for each collection before it")
+    void rejectsTooManyAttributes(String comparison, int attributes) {
+        int allowed = 100 / attributes;
+        String rsql = String.join(",", nCopies(allowed, comparison));
+
+        assertThat(count(rsql)).as("%d comparisons", allowed).isEqualTo(count(comparison));
+        assertThatIllegalArgumentException()
+                .as("a further one, wherever it is nested")
+                .isThrownBy(() -> withCriteria("(" + rsql + ");" + comparison, (context, criteria) -> criteria))
+                .withMessage("Cannot filter with an RSQL query naming %d attributes rather than 100 at most, "
+                        + "one counting 4 times as much for each collection before it", (allowed + 1) * attributes);
+    }
+
+    @Test
+    @DisplayName("allows as many attributes as its dialect sets, whatever else that dialect changes")
+    void allowsTheAttributesOfTheDialect() {
+        ComparisonOperator exactly = new ComparisonOperator("=exactly=", Arity.nary(1));
+        String rsql = "origin==" + ETHIOPIA + ";roaster.name=exactly=\"Kaldi Roasting\"";
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withMaxAttributes(8)
+                .withOperator(exactly, comparison -> comparison.criteriaBuilder().equal(comparison.path(), comparison.value()))
+                .withoutOperator(RSQLOperators.NOT_IN)
+                .withArgumentParser(ArgumentParser.DEFAULT);
+
+        assertThat(countWith(dialect.withMaxAttributes(9), rsql)).as("2 attributes counting four times as much for an operator of its own").isEqualTo(3);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> countWith(dialect, rsql))
+                .withMessageStartingWith("Cannot filter with an RSQL query naming 9 attributes rather than 8 at most");
+        assertThatIllegalArgumentException()
+                .as("no query could be sent at all")
+                .isThrownBy(() -> dialect.withMaxAttributes(0))
+                .withMessage("Cannot limit an RSQL query to 0 attributes");
     }
 
     @Test

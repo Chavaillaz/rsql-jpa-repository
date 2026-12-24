@@ -51,11 +51,11 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
 
     /**
      * Gets the RSQL the API consumers of this repository write their filters in: the comparison operators the
-     * queries may use, the predicate each of them builds and how the arguments of a comparison are read,
-     * {@link RsqlDialect#DEFAULT} by default.
+     * queries may use, the predicate each of them builds, how the arguments of a comparison are read and how many
+     * attributes a query may name, {@link RsqlDialect#DEFAULT} by default.
      * <p>
-     * Override to support an operator or an argument type of its own, holding the dialect in a constant since it
-     * is immutable:
+     * Override to support an operator or an argument type of its own, or to allow another number of attributes,
+     * holding the dialect in a constant since it is immutable:
      * <pre>{@code
      * @Override
      * protected RsqlDialect rsqlDialect() {
@@ -144,7 +144,8 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
      * @param rsqlNode The parsed RSQL query
      * @return The corresponding criteria
      * @throws IllegalArgumentException if the query refers to a property that is neither searchable nor one the
-     *                                  entities can be filtered on, or uses an operator the dialect does not hold
+     *                                  entities can be filtered on, uses an operator the dialect does not hold, or
+     *                                  names more attributes than it allows
      * @see RsqlQueries#toCriteria(com.chavaillaz.jakarta.persistence.repository.RepositoryContext, Node, RsqlDialect)
      */
     protected Criteria<E> toCriteria(Node rsqlNode) {
