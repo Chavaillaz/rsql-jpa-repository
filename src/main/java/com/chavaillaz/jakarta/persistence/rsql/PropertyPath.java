@@ -56,6 +56,12 @@ final class PropertyPath {
      */
     private static final int MAX_ATTRIBUTES = 10;
 
+    /**
+     * How many times as much an attribute counts for each collection a selector goes through before it, whose
+     * elements a database may have to read for each entity it filters, and those of a further one for each of them.
+     */
+    static final int COLLECTION_FACTOR = 4;
+
     private final String selector;
 
     private final List<Step> steps;
@@ -277,6 +283,24 @@ final class PropertyPath {
      */
     boolean joins() {
         return joins;
+    }
+
+    /**
+     * Counts the attributes this path names, one counting {@value #COLLECTION_FACTOR} times as much for each
+     * collection before it. The elements of a compared collection count as an attribute behind it.
+     *
+     * @return The number of attributes, see {@link RsqlDialect#withMaxAttributes(int)}
+     */
+    int attributes() {
+        int attributes = 0;
+        int factor = 1;
+        for (Step step : steps) {
+            attributes += factor;
+            if (step.attribute().isCollection()) {
+                factor *= COLLECTION_FACTOR;
+            }
+        }
+        return plural ? attributes + factor : attributes;
     }
 
     /**

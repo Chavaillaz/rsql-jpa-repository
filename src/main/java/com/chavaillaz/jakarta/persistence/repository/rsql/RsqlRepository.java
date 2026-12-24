@@ -24,7 +24,8 @@ import com.chavaillaz.jakarta.persistence.repository.Sort;
  * <p>
  * An expression an API consumer cannot filter with is refused before any statement is issued, as the
  * {@link IllegalArgumentException} a {@code 400 Bad Request} is answered to: one naming a property that is not
- * searchable or that the entities cannot be filtered on, comparing one to an argument no query should run with, or
+ * searchable or that the entities cannot be filtered on, comparing one to an argument no query should run with,
+ * naming more attributes than its {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect dialect} allows, or
  * nesting its parentheses deeper than {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect#MAX_NESTING_DEPTH}
  * levels. A malformed expression raises the {@link RSQLParserException} of the parser instead.
  *

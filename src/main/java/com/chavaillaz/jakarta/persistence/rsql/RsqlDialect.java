@@ -15,14 +15,14 @@ import cz.jirutka.rsql.parser.ast.RSQLOperators;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The RSQL a repository accepts: the comparison operators its queries may use, the predicate each of them builds
- * and how the arguments of a comparison are read.
+ * The RSQL a repository accepts: the comparison operators its queries may use, the predicate each of them builds,
+ * how the arguments of a comparison are read and how many attributes a query may name.
  * <p>
  * {@link #DEFAULT} holds the operators of the RSQL specification, {@code ==}, {@code !=}, {@code =gt=},
  * {@code =ge=}, {@code =lt=}, {@code =le=}, {@code =in=} and {@code =out=}, with their alternatives {@code >},
- * {@code >=}, {@code <} and {@code <=}, along with {@code =null=} and {@code =notnull=}, and reads the arguments
- * with {@link ArgumentParser#DEFAULT}. A dialect is immutable: each {@code with} method returns a new one, so that
- * a repository holds it in a constant and hands it over to every query:
+ * {@code >=}, {@code <} and {@code <=}, along with {@code =null=} and {@code =notnull=}, reads the arguments with
+ * {@link ArgumentParser#DEFAULT} and allows 100 attributes. A dialect is immutable: each {@code with} method returns
+ * a new one, so that a repository holds it in a constant and hands it over to every query:
  * <pre>{@code
  * private static final ComparisonOperator LIKE = new ComparisonOperator("=like=", Arity.nary(1));
  *
@@ -42,9 +42,15 @@ import org.jspecify.annotations.Nullable;
 public final class RsqlDialect {
 
     /**
-     * The RSQL of the specification, whose arguments are read by {@link ArgumentParser#DEFAULT}.
+     * The number of attributes a query may name by default, more than a filter written by hand needs.
      */
-    public static final RsqlDialect DEFAULT = new RsqlDialect(defaultPredicates(), ArgumentParser.DEFAULT);
+    private static final int DEFAULT_MAX_ATTRIBUTES = 100;
+
+    /**
+     * The RSQL of the specification, whose arguments are read by {@link ArgumentParser#DEFAULT} and whose queries
+     * name 100 attributes at most.
+     */
+    public static final RsqlDialect DEFAULT = new RsqlDialect(defaultPredicates(), ArgumentParser.DEFAULT, DEFAULT_MAX_ATTRIBUTES);
 
     /**
      * The number of levels the parentheses of an RSQL query may be nested to, far more than any filter written by
@@ -59,11 +65,14 @@ public final class RsqlDialect {
 
     private final ArgumentParser argumentParser;
 
+    private final int maxAttributes;
+
     private final RSQLParser parser;
 
-    private RsqlDialect(Map<ComparisonOperator, ComparisonPredicate> predicates, ArgumentParser argumentParser) {
+    private RsqlDialect(Map<ComparisonOperator, ComparisonPredicate> predicates, ArgumentParser argumentParser, int maxAttributes) {
         this.predicates = Map.copyOf(predicates);
         this.argumentParser = argumentParser;
+        this.maxAttributes = maxAttributes;
         // Built once, a parser being immutable, and from the very operators this dialect translates
         this.parser = new RSQLParser(Set.copyOf(predicates.keySet()));
     }
@@ -104,7 +113,7 @@ public final class RsqlDialect {
         // ones of the given operator rather than those of the replaced one
         operators.remove(operator);
         operators.put(operator, predicate);
-        return new RsqlDialect(operators, argumentParser);
+        return new RsqlDialect(operators, argumentParser, maxAttributes);
     }
 
     /**
@@ -119,7 +128,7 @@ public final class RsqlDialect {
     public RsqlDialect withoutOperator(ComparisonOperator operator) {
         Map<ComparisonOperator, ComparisonPredicate> operators = new LinkedHashMap<>(predicates);
         operators.remove(operator);
-        return new RsqlDialect(operators, argumentParser);
+        return new RsqlDialect(operators, argumentParser, maxAttributes);
     }
 
     /**
@@ -153,7 +162,28 @@ public final class RsqlDialect {
      * @return The corresponding dialect
      */
     public RsqlDialect withArgumentParser(ArgumentParser argumentParser) {
-        return new RsqlDialect(predicates, argumentParser);
+        return new RsqlDialect(predicates, argumentParser, maxAttributes);
+    }
+
+    /**
+     * Sets how many attributes a query may name, 100 by default: a few kilobytes are enough to send thousands of
+     * comparisons, each of which the database has to plan and to evaluate, whatever its tables hold.
+     * <p>
+     * An attribute counts one, and four times as much for each collection its selector goes through before it:
+     * {@code roaster.name==Kaldi} counts 2 and {@code notes.flavour==Citrus} 5, as does
+     * {@code certifications==Organic}, whose elements are compared. A comparison counts once however many arguments
+     * it has. An association compared as a whole and an operator of your own count four times as much once they reach
+     * through something, since they may join more than that, see {@link RsqlFilter}.
+     *
+     * @param maxAttributes The number of attributes a query may name
+     * @return The corresponding dialect
+     * @throws IllegalArgumentException if the number is not positive, as no query could be sent at all
+     */
+    public RsqlDialect withMaxAttributes(int maxAttributes) {
+        if (maxAttributes < 1) {
+            throw new IllegalArgumentException("Cannot limit an RSQL query to %d attributes".formatted(maxAttributes));
+        }
+        return new RsqlDialect(predicates, argumentParser, maxAttributes);
     }
 
     /**
@@ -193,6 +223,15 @@ public final class RsqlDialect {
      */
     public ArgumentParser argumentParser() {
         return argumentParser;
+    }
+
+    /**
+     * Gets the number of attributes a query may name, a {@link RsqlFilter} refusing one that names more.
+     *
+     * @return The number of attributes a query may name
+     */
+    int maxAttributes() {
+        return maxAttributes;
     }
 
     /**
