@@ -633,6 +633,16 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     @Test
+    @DisplayName("matches a bracket as any other character, where SQL Server starts a set of them")
+    void matchesABracket() {
+        persist(coffee("Decaf [swiss]"), coffee("Decaf s"));
+
+        assertThat(names("name=='Decaf [swiss]'")).containsExactly("Decaf [swiss]");
+        assertThat(names("name=='decaf [*'")).containsExactly("Decaf [swiss]");
+        assertThat(names("name!='Decaf [swiss]'")).hasSize(8).doesNotContain("Decaf [swiss]");
+    }
+
+    @Test
     @DisplayName("compares a date exclusively to the very instant of its argument, rather than to a whole day later or earlier")
     void comparesADateExclusively() {
         persist(packed("Xigera", "2024-01-01T10:00:00"), packed("Yirga Batch", "2024-01-01T11:00:00"), packed("Zambia AA", "2024-01-02T09:00:00"));
@@ -744,6 +754,10 @@ class RsqlQueriesTest extends HibernateTest {
         assertThat(countWith(dialect, "name=like=G*")).as("a case sensitive pattern").isOne();
         assertThat(countWith(dialect, "name=like=g*")).isZero();
         assertThat(countWith(dialect, "name==g*")).as("where == keeps ignoring the case").isOne();
+
+        persist(coffee("Decaf [swiss]"));
+        assertThat(countWith(dialect, "name=like='*[swiss]'")).as("a bracket stands for itself").isOne();
+
         assertThatIllegalArgumentException()
                 .as("the wildcards of a pattern stay limited")
                 .isThrownBy(() -> countWith(dialect, "name=like=*a*b*c*d*e"))
