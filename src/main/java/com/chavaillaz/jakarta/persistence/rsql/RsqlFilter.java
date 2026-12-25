@@ -38,9 +38,10 @@ import org.hibernate.query.criteria.JpaTreatedPath;
  * <p>
  * Everything a malformed filter is refused for is refused while the query is resolved, before any predicate is
  * built: an operator the {@link RsqlDialect dialect} does not hold, a selector that names no attribute of the entity,
- * that reaches through an attribute having none or that is nested over more than 10 attributes, and more attributes
- * than the dialect allows. The arguments are read and the properties are navigated while a predicate is built, which
- * happens before any statement is issued.
+ * that reaches through an attribute having none or that is nested over more than 10 attributes, more attributes than
+ * the dialect allows, and more than 2,000 arguments, one ordering an enumeration counting for each of its constants. The
+ * arguments are read and the properties are navigated while a predicate is built, which happens before any statement is
+ * issued.
  * <p>
  * The comparisons reaching through an association or a collection are evaluated in a correlated {@code exists}
  * subquery, a join of the query itself dropping the entities having no associated row, or repeating an entity once
@@ -78,6 +79,12 @@ import org.hibernate.query.criteria.JpaTreatedPath;
  */
 public final class RsqlFilter<E> {
 
+    /**
+     * The number of arguments a query may hold, more than a filter written by hand needs: each of them is a parameter of
+     * the statement, of which SQL Server takes 2,100 at most, while Oracle takes seconds to bind 10,000.
+     */
+    private static final int MAX_ARGUMENTS = 2_000;
+
     private final Class<E> entityType;
 
     private final ResolvedNode<E> filter;
@@ -96,8 +103,8 @@ public final class RsqlFilter<E> {
      * @param metamodel  The metamodel the attributes of the selectors are resolved against
      * @return The corresponding filter
      * @throws IllegalArgumentException if the query uses an operator {@link RsqlDialect#DEFAULT} does not hold,
-     *                                  names more attributes than it allows, or names a property the entities
-     *                                  cannot be filtered on
+     *                                  names more attributes than it allows, holds more than 2,000 arguments, or
+     *                                  names a property the entities cannot be filtered on
      */
     public static <E> RsqlFilter<E> of(Node rsqlNode, Class<E> entityType, Metamodel metamodel) {
         return of(rsqlNode, entityType, metamodel, RsqlDialect.DEFAULT, UnaryOperator.identity());
@@ -119,14 +126,18 @@ public final class RsqlFilter<E> {
      *                   {@link UnaryOperator#identity()} to take the selectors as they are sent
      * @return The corresponding filter
      * @throws IllegalArgumentException if the query uses an operator the dialect does not hold, names more
-     *                                  attributes than it allows, or names a property the entities cannot be
-     *                                  filtered on
+     *                                  attributes than it allows, holds more than 2,000 arguments, or names a
+     *                                  property the entities cannot be filtered on
      */
     public static <E> RsqlFilter<E> of(Node rsqlNode, Class<E> entityType, Metamodel metamodel, RsqlDialect dialect, UnaryOperator<String> selectors) {
         ResolvedNode<E> filter = resolve(rsqlNode, entityType, metamodel, dialect, selectors);
         if (filter.attributes() > dialect.maxAttributes()) {
             throw new IllegalArgumentException("Cannot filter with an RSQL query naming %d attributes rather than %d at most, one counting %d times as much for each collection before it"
                     .formatted(filter.attributes(), dialect.maxAttributes(), COLLECTION_FACTOR));
+        }
+        if (filter.arguments() > MAX_ARGUMENTS) {
+            throw new IllegalArgumentException("Cannot filter with an RSQL query holding %d arguments rather than %d at most, one ordering an enumeration counting for each of its constants"
+                    .formatted(filter.arguments(), MAX_ARGUMENTS));
         }
         return new RsqlFilter<>(entityType, filter);
     }
@@ -185,7 +196,8 @@ public final class RsqlFilter<E> {
                 boolean subquery = operands.stream().anyMatch(ResolvedNode::subquery);
                 boolean apart = subquery && node instanceof OrNode;
                 long attributes = operands.stream().mapToLong(ResolvedNode::attributes).sum();
-                return new ResolvedNode<>(combined(apart ? nested : joined, operator), combined(nested, operator), shared.size() == operands.size(), subquery, attributes);
+                long arguments = operands.stream().mapToLong(ResolvedNode::arguments).sum();
+                return new ResolvedNode<>(combined(apart ? nested : joined, operator), combined(nested, operator), shared.size() == operands.size(), subquery, attributes, arguments);
             }
 
         }, false);
@@ -275,10 +287,13 @@ public final class RsqlFilter<E> {
         // The predicate of an application may match what has no value as well
         boolean elementRequired = property.needsElement(metamodel, entityType, matchesNull || custom);
         ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect, elementRequired);
+        // An enumeration is ordered by listing its constants
+        boolean listed = property.javaType().isEnum() && orders(predicate);
+        int arguments = listed ? property.javaType().getEnumConstants().length : node.getArguments().size();
 
         Filter<E> filter = (criteriaBuilder, query, root, joins) -> comparison.toPredicate(property, criteriaBuilder, query, root);
         if (!property.joins()) {
-            return new ResolvedNode<>(filter, filter, false, false, property.attributes());
+            return new ResolvedNode<>(filter, filter, false, false, property.attributes(), arguments);
         }
         // The predicate of an application is free to join anything else, and Hibernate joins the row of an association
         // compared as a whole where its foreign key does not tell whether there is one
@@ -290,7 +305,7 @@ public final class RsqlFilter<E> {
         Filter<E> nested = inSubquery(entityType, free || property.behindCollection() == null ? filter : joined);
         // What it may join costs a database as much as a further collection
         long attributes = free ? property.attributes() * COLLECTION_FACTOR : property.attributes();
-        return new ResolvedNode<>(shared ? joined : nested, nested, shared, free || property.leadsToCollection(), attributes);
+        return new ResolvedNode<>(shared ? joined : nested, nested, shared, free || property.leadsToCollection(), attributes, arguments);
     }
 
     /**
@@ -307,6 +322,17 @@ public final class RsqlFilter<E> {
         }
         return predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.IS_NULL)
                 || (predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.NOT_IN) && arguments.isEmpty());
+    }
+
+    /**
+     * Tells whether a comparison orders a property against its argument, as four of the default operators do.
+     *
+     * @param predicate The predicate of the operator
+     * @return {@code true} if the predicate is the one of a default operator ordering a property, {@code false} otherwise
+     */
+    private static boolean orders(ComparisonPredicate predicate) {
+        return Stream.of(RSQLOperators.GREATER_THAN, RSQLOperators.GREATER_THAN_OR_EQUAL, RSQLOperators.LESS_THAN, RSQLOperators.LESS_THAN_OR_EQUAL)
+                .anyMatch(operator -> predicate == RsqlDialect.DEFAULT.predicate(operator));
     }
 
     /**
@@ -401,8 +427,9 @@ public final class RsqlFilter<E> {
      * @param shared     {@code true} if the node needs nothing but a root to join, which it can share with other nodes
      * @param subquery   {@code true} if a comparison of the node is evaluated in a subquery, even on a root to join
      * @param attributes The number of attributes the node names, see {@link RsqlDialect#withMaxAttributes(int)}
+     * @param arguments  The number of arguments the node holds, see {@link RsqlFilter#MAX_ARGUMENTS}
      */
-    private record ResolvedNode<E>(Filter<E> joined, Filter<E> nested, boolean shared, boolean subquery, long attributes) {
+    private record ResolvedNode<E>(Filter<E> joined, Filter<E> nested, boolean shared, boolean subquery, long attributes, long arguments) {
 
     }
 

@@ -144,8 +144,8 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
      * @param rsqlNode The parsed RSQL query
      * @return The corresponding criteria
      * @throws IllegalArgumentException if the query refers to a property that is neither searchable nor one the
-     *                                  entities can be filtered on, uses an operator the dialect does not hold, or
-     *                                  names more attributes than it allows
+     *                                  entities can be filtered on, uses an operator the dialect does not hold,
+     *                                  names more attributes than it allows, or holds more than 2,000 arguments
      * @see RsqlQueries#toCriteria(com.chavaillaz.jakarta.persistence.repository.RepositoryContext, Node, RsqlDialect)
      */
     protected Criteria<E> toCriteria(Node rsqlNode) {

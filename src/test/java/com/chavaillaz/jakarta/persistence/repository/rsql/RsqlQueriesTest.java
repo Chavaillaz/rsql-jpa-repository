@@ -912,6 +912,25 @@ class RsqlQueriesTest extends HibernateTest {
                         + "one counting 4 times as much for each collection before it", (allowed + 1) * attributes);
     }
 
+    /**
+     * Every argument is a parameter of the statement: SQL Server refuses a statement holding more than 2,100 of them, and
+     * Oracle takes seconds to bind 10,000.
+     */
+    @Test
+    @DisplayName("rejects a query holding more than 2,000 arguments, one ordering an enumeration counting for each of its constants")
+    void rejectsTooManyArguments() {
+        String rsql = "strength=in=(" + String.join(",", nCopies(993, "1")) + ")"
+                + ",notes.flavour=in=(" + String.join(",", nCopies(1_000, "Citrus")) + ")"
+                + ",roast==LIGHT,roast=gt=DARK,roast=le=DARK";
+
+        assertThat(count(rsql)).as("994 arguments, 1,000 through a collection and 3 constants for each ordering").isEqualTo(count("roast!=null"));
+        assertThatIllegalArgumentException()
+                .as("a further one, wherever it is nested")
+                .isThrownBy(() -> withCriteria("(" + rsql + ");strength==1", (context, criteria) -> criteria))
+                .withMessage("Cannot filter with an RSQL query holding 2001 arguments rather than 2000 at most, "
+                        + "one ordering an enumeration counting for each of its constants");
+    }
+
     @Test
     @DisplayName("allows as many attributes as its dialect sets, whatever else that dialect changes")
     void allowsTheAttributesOfTheDialect() {
