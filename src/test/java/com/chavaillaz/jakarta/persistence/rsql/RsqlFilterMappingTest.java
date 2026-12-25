@@ -37,6 +37,7 @@ import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
+import org.hibernate.annotations.Nationalized;
 import org.hibernate.annotations.SoftDelete;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
@@ -91,6 +92,16 @@ class RsqlFilterMappingTest extends HibernateTest {
         importer.id = id;
         importer.name = name;
         return importer;
+    }
+
+    /**
+     * Persists a crate for each of the given names, from an importer having it.
+     */
+    private void persistCratesOf(String... names) {
+        for (int index = 0; index < names.length; index++) {
+            Importer importer = importer(index + 1L, names[index]);
+            persist(importer, crate(index + 1L, importer));
+        }
     }
 
     private static Inspection inspection(long id, Crate crate, @Nullable String grade) {
@@ -278,6 +289,20 @@ class RsqlFilterMappingTest extends HibernateTest {
     }
 
     /**
+     * Java lowers the sigma ending a word, and a dotted capital I, otherwise than most databases do.
+     */
+    @Test
+    @DisplayName("matches a string whatever its case, with the letters a database lowers its own way")
+    void matchesWhateverTheCase() {
+        persistCratesOf("ΚΑΦΕΣ", "Καφές", "İstanbul");
+
+        assertThat(ids("importer.name==ΚΑΦΕΣ")).as("the very text it holds").containsExactly(1L);
+        assertThat(ids("importer.name!=ΚΑΦΕΣ")).containsExactly(2L, 3L);
+        assertThat(ids("importer.name==ΚΑΦΈΣ")).as("the sigma the database lowers as within a word").containsExactly(2L);
+        assertThat(ids("importer.name==İstan*")).containsExactly(3L);
+    }
+
+    /**
      * The subquery of a collection cannot start from such a root, where Hibernate forgets the subtype or the table of the
      * crates.
      */
@@ -393,6 +418,7 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Id
         private Long id;
 
+        @Nationalized
         private String name;
 
         @ElementCollection
