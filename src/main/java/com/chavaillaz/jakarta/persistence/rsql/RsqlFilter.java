@@ -350,6 +350,10 @@ public final class RsqlFilter<E> {
      * that root, so that the predicate can restrict any query, a deletion or one taking a lock included. Hibernate
      * itself still joins an association of the entity compared as a whole where it is mapped by its other side, unless
      * that side shares the identifier.
+     * <p>
+     * A deletion must not be filtered by a collection the entity holds in a table of its own, be it an element
+     * collection or an association with a join table: Hibernate empties that table for the matching entities first, and
+     * then finds none of them to delete.
      *
      * @param criteriaBuilder The builder to create the predicate with
      * @param query           The query or deletion the predicate restricts, which the subquery of a comparison
