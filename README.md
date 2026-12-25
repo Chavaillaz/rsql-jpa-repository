@@ -143,7 +143,9 @@ of its elements instead, as `roaster.coffees.name==Geisha` does.
   `==null` matching the entities having no such value and `!=null` those having one.
 - **`=gt=`, `=ge=`, `=lt=` and `=le=`**, also written `>`, `>=`, `<` and `<=`, compare a property to the very value
   its argument spells, dates and times included: `packedAt=gt=2024-01-01T10:00:00` matches what was packed strictly
-  after that instant.
+  after that instant. An enumeration is compared in the order its constants are declared in, whatever its column holds,
+  where a sort follows the column and is alphabetical when it holds their names. A number an attribute converter stores
+  as text is compared as that text.
 - **`=in=` and `=out=`** compare a property to a list of exact values, no pattern involved, such as
   `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything. A `null` in a list
   matches the entities having no such value, and leaves them out in an exclusion.
