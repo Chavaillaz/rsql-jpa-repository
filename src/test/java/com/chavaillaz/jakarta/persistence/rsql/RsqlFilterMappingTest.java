@@ -5,8 +5,12 @@ import static jakarta.persistence.EnumType.STRING;
 import static jakarta.persistence.FetchType.LAZY;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
+import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
+import jakarta.persistence.Converter;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
@@ -31,12 +35,14 @@ import jakarta.persistence.metamodel.Metamodel;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
+import org.apache.commons.lang3.StringUtils;
 import org.hibernate.annotations.Nationalized;
 import org.hibernate.annotations.SoftDelete;
 import org.jspecify.annotations.Nullable;
@@ -68,6 +74,13 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     private static Crate crate(long id) {
         return crate(new Crate(), id);
+    }
+
+    private static Crate crate(long id, String seal, String code) {
+        Crate crate = crate(id);
+        crate.seal = seal;
+        crate.code = code;
+        return crate;
     }
 
     private static Crate crate(Crate crate, long id) {
@@ -302,6 +315,19 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("importer.name==İstan*")).containsExactly(3L);
     }
 
+    @Test
+    @DisplayName("compares exactly a string an attribute converter stores as another text, refusing a pattern on it")
+    void comparesAStringStoredAsAnother() {
+        persist(crate(1, "a_1", "ab12"), crate(2, "ab1", "ab13"), crate(3));
+
+        assertThat(ids("seal==a_1")).containsExactly(1L);
+        assertThat(ids("seal!=a_1")).containsExactly(2L);
+        assertThat(ids("seal==*")).as("what any text matches, whatever it is stored as").containsExactly(1L, 2L);
+        assertThatIllegalArgumentException().isThrownBy(() -> ids("seal==ab*")).withMessage("Cannot filter on property seal with ==");
+        assertThat(ids("code==ab12")).containsExactly(1L);
+        assertThat(ids("code==ab*")).as("a text stored in another case and padded still matches a pattern").containsExactly(1L, 2L);
+    }
+
     /**
      * The subquery of a collection cannot start from such a root, where Hibernate forgets the subtype or the table of the
      * crates.
@@ -403,6 +429,12 @@ class RsqlFilterMappingTest extends HibernateTest {
         @OneToOne(mappedBy = "crate")
         private @Nullable Declaration declaration;
 
+        @Convert(converter = ReversingConverter.class)
+        private @Nullable String seal;
+
+        @Convert(converter = PaddingConverter.class)
+        private @Nullable String code;
+
     }
 
     @Entity(name = "Barrel")
@@ -464,6 +496,36 @@ class RsqlFilterMappingTest extends HibernateTest {
         @OneToOne(fetch = LAZY)
         @JoinColumn(name = "id")
         private Crate crate;
+
+    }
+
+    @Converter
+    static class ReversingConverter implements AttributeConverter<String, String> {
+
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable String attribute) {
+            return attribute == null ? null : "#" + StringUtils.reverse(attribute);
+        }
+
+        @Override
+        public @Nullable String convertToEntityAttribute(@Nullable String column) {
+            return column == null ? null : StringUtils.reverse(column.substring(1));
+        }
+
+    }
+
+    @Converter
+    static class PaddingConverter implements AttributeConverter<String, String> {
+
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable String attribute) {
+            return StringUtils.rightPad(StringUtils.upperCase(attribute, Locale.ROOT), 8);
+        }
+
+        @Override
+        public @Nullable String convertToEntityAttribute(@Nullable String column) {
+            return StringUtils.trim(column);
+        }
 
     }
 

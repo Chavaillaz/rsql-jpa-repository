@@ -139,8 +139,9 @@ of its elements instead, as `roaster.coffees.name==Geisha` does.
 - **`==` and `!=`** compare a string to its argument as a pattern, ignoring the case, where `*` stands for any
   characters as the `%` of SQL does, such as `name==*geisha*`, and the `_` of SQL for a single one, such as
   `name==Ge_sha`. The pattern is lowered as the database lowers the property, so that the same filter means the same
-  wherever the application runs. Anything else is compared to the very value its argument spells, `==null` matching the
-  entities having no such value and `!=null` those having one.
+  wherever the application runs. A string an attribute converter stores as another text, such as an encoded one, is
+  compared exactly instead, its column holding nothing a pattern could match. Anything else is compared to the very
+  value its argument spells, `==null` matching the entities having no such value and `!=null` those having one.
 - **`=gt=`, `=ge=`, `=lt=` and `=le=`**, also written `>`, `>=`, `<` and `<=`, compare a property to the very value
   its argument spells, dates and times included: `packedAt=gt=2024-01-01T10:00:00` matches what was packed strictly
   after that instant. An enumeration is compared in the order its constants are declared in, whatever its column holds,
@@ -233,7 +234,7 @@ wrong result.
 - **A string pattern holding more than `RsqlComparison.MAX_WILDCARDS` wildcards**, `*` or `%`, not counting those
   ending it, such as `name==*e*e*e*e*x`, which can take H2 seconds to match against a single value, and **any
   pattern matched against a string not held as text**, such as a `@Lob` one, which Hibernate would otherwise refuse
-  to lower for the comparison.
+  to lower for the comparison, **or held as another text** by an attribute converter, which it would never match.
 - **A decimal argument whose scale lies beyond `ArgumentParser.MAX_DECIMAL_SCALE`**, negative or positive, such as
   `price=lt=1e30000000`, which takes a few bytes to send but seconds for the database to bind, and **a decimal or
   integer argument written with more than `ArgumentParser.MAX_DECIMAL_LENGTH` characters**, whose digits take the

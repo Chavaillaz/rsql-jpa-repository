@@ -1,5 +1,8 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
+import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.WILDCARDS;
+import static org.apache.commons.lang3.StringUtils.containsAny;
+import static org.apache.commons.lang3.StringUtils.containsOnly;
 import static org.apache.commons.lang3.StringUtils.isAsciiPrintable;
 
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -19,8 +22,9 @@ import org.jspecify.annotations.Nullable;
  * Predicates of the RSQL comparison operators, as {@link RsqlDialect#DEFAULT} holds them.
  * <p>
  * A string compared with {@code ==} or {@code !=} is matched against its argument as a pattern, where {@code *}
- * stands for any characters, ignoring the case, which is the RSQL convention; anything else is compared to the
- * very value its argument spells, the {@code null} literal comparing a property to nothing.
+ * stands for any characters, ignoring the case, which is the RSQL convention, unless an attribute converter stores it
+ * as another text; anything else is compared to the very value its argument spells, the {@code null} literal comparing a
+ * property to nothing.
  * <p>
  * A pattern is lowered in the root locale rather than in the default one, so that the same filter means the same
  * wherever the application runs. One holding a letter some database lowers its own way, such as the I of Istanbul,
@@ -72,14 +76,26 @@ final class ComparisonPredicates {
     }
 
     /**
-     * Matches the entities whose property matches a text as a pattern, ignoring the case.
+     * Matches the entities whose property matches a text as a pattern, ignoring the case. One an attribute converter
+     * stores as another text equals it instead, its column holding nothing a pattern could match.
      *
      * @param comparison The comparison to build the predicate of
      * @param text       The text to match, with its wildcards
      * @return The corresponding predicate
+     * @throws IllegalArgumentException if the text is a pattern the converter of the property stores as another one
      */
     private static Predicate matches(RsqlComparison comparison, String text) {
         CriteriaBuilder criteriaBuilder = comparison.criteriaBuilder();
+        String stored = comparison.stored(text);
+        boolean wildcards = containsAny(text, WILDCARDS);
+        if (!wildcards && !stored.equalsIgnoreCase(text)) {
+            return criteriaBuilder.equal(comparison.path(), text);
+        }
+        if (wildcards && !containsOnly(text, WILDCARDS) && !stored.strip().equalsIgnoreCase(text.strip())) {
+            // Only a text stored as it is, but for its case or the whitespace around it, can match a pattern
+            throw comparison.unsupported();
+        }
+
         Expression<String> lowered = criteriaBuilder.lower(comparison.path());
         String pattern = comparison.pattern(text);
         Predicate like = criteriaBuilder.like(lowered, pattern.toLowerCase(Locale.ROOT));
