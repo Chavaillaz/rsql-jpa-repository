@@ -17,14 +17,18 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.MapsId;
 import jakarta.persistence.OneToMany;
+import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import jakarta.persistence.metamodel.Metamodel;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.ast.Arity;
@@ -54,7 +58,7 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     @BeforeAll
     static void setupAll() {
-        setupSessionFactory(Barrel.class, Crate.class, Importer.class, Inspection.class);
+        setupSessionFactory(Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class);
     }
 
     private static Crate crate(long id) {
@@ -93,6 +97,12 @@ class RsqlFilterMappingTest extends HibernateTest {
         check.port = "Genoa";
         check.grade = grade;
         return check;
+    }
+
+    private static Declaration declaration(Crate crate) {
+        Declaration declaration = new Declaration();
+        declaration.crate = crate;
+        return declaration;
     }
 
     /**
@@ -187,6 +197,61 @@ class RsqlFilterMappingTest extends HibernateTest {
     }
 
     /**
+     * Hibernate reads the row of such an association rather than its foreign key, and left joins it only where it fetches
+     * it as well: a count, or another alternative, would lose the crates having none.
+     */
+    @Test
+    @DisplayName("compares an association whose row was softly deleted as one that is not set")
+    void comparesASoftlyDeletedAssociation() {
+        Crate uninspected = crate(1);
+        Crate graded = crate(2);
+        Crate forgotten = crate(3);
+        graded.lastInspection = inspection(1, graded, "A");
+        forgotten.lastInspection = inspection(2, forgotten, "A");
+        persist(uninspected, graded, forgotten, graded.lastInspection, forgotten.lastInspection);
+        runInTransaction(entityManager -> entityManager.remove(entityManager.find(Inspection.class, 2L)));
+
+        assertThat(ids("lastInspection==null")).containsExactly(1L, 3L);
+        assertThat(count("lastInspection==null")).isEqualTo(2);
+        assertThat(count("lastInspection!=null,id==1")).isEqualTo(2);
+        assertThat(count("lastInspection.grade==null")).as("what is behind it being null as well").isEqualTo(2);
+    }
+
+    /**
+     * Hibernate inner joins such an association, where it left joins any other its other side maps.
+     */
+    @Test
+    @DisplayName("compares an association mapped by an entity sharing the identifier as any other")
+    void comparesAnAssociationSharingTheIdentifier() {
+        Crate declared = crate(1);
+        persist(declared, crate(2), declaration(declared));
+
+        assertThat(ids("declaration==null")).containsExactly(2L);
+        assertThat(ids("declaration!=null")).containsExactly(1L);
+        assertThat(ids("declaration!=null,id==2")).as("next to another alternative").containsExactly(1L, 2L);
+    }
+
+    /**
+     * Counts the crates matching the given query, as many whichever metamodel the filter was resolved with.
+     */
+    private long count(String rsql) {
+        long count = count(rsql, EntityManager::getMetamodel);
+        assertThat(count(rsql, entityManager -> entityManager.getEntityManagerFactory().getMetamodel())).as("the crates found with the metamodel of the factory").isEqualTo(count);
+        return count;
+    }
+
+    private long count(String rsql, Function<EntityManager, Metamodel> metamodel) {
+        return inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaQuery<Long> query = criteriaBuilder.createQuery(Long.class);
+            Root<Crate> root = query.from(Crate.class);
+            query.select(criteriaBuilder.count(root))
+                    .where(RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), Crate.class, metamodel.apply(entityManager)).toJoinedPredicate(criteriaBuilder, query, root));
+            return entityManager.createQuery(query).getSingleResult();
+        });
+    }
+
+    /**
      * The subquery of a collection cannot start from such a root, where Hibernate forgets the subtype or the table of the
      * crates.
      */
@@ -258,6 +323,12 @@ class RsqlFilterMappingTest extends HibernateTest {
         @ManyToMany
         private List<Crate> batch = new ArrayList<>();
 
+        @ManyToOne
+        private @Nullable Inspection lastInspection;
+
+        @OneToOne(mappedBy = "crate")
+        private @Nullable Declaration declaration;
+
     }
 
     @Entity(name = "Barrel")
@@ -301,6 +372,20 @@ class RsqlFilterMappingTest extends HibernateTest {
         private String port;
 
         private @Nullable String grade;
+
+    }
+
+    @Entity(name = "Declaration")
+    @Table(name = "declaration")
+    static class Declaration {
+
+        @Id
+        private Long id;
+
+        @MapsId
+        @OneToOne(fetch = LAZY)
+        @JoinColumn(name = "id")
+        private Crate crate;
 
     }
 
