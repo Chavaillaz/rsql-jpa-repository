@@ -140,6 +140,10 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
      * <p>
      * The criteria join nothing on the query they restrict, which can therefore take a lock or delete the entities.
      * A search or a count of this repository does neither, and joins the associations of the RSQL query instead.
+     * <p>
+     * A deletion must not be filtered by a collection the entity holds in a table of its own, be it an element
+     * collection or an association with a join table: Hibernate empties that table for the matching entities first, and
+     * then finds none of them to delete. Delete what {@link #search(String)} finds instead.
      *
      * @param rsqlNode The parsed RSQL query
      * @return The corresponding criteria

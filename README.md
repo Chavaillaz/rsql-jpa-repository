@@ -276,6 +276,11 @@ collection does. Hibernate ORM works around it since its version 7.3 when it use
 `hibernate.dialect` has to name if MySQL is reached with the driver of MariaDB. With an earlier version, load the
 entities and delete them one by one, as `deleteAll(search(rsql))` does.
 
+On any database, **do not filter a deletion by a collection held in a table of its own**, be it an element collection or
+an association with a join table, as `certifications==Organic` does. Hibernate ORM empties these tables for the matching
+entities first, and then finds none of them to delete: they stay, but what their collections held is lost. Load the
+entities there as well, above all when the query comes from a consumer, which may name any property.
+
 ## Extending the dialect
 
 `RsqlDialect` is the RSQL a repository accepts: the comparison operators its queries may use, the predicate each of
