@@ -2,8 +2,11 @@ package com.chavaillaz.jakarta.persistence.rsql;
 
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
@@ -104,17 +107,28 @@ final class ComparisonPredicates {
     }
 
     /**
-     * Matches the entities whose property is one of the arguments, none matching nothing.
+     * Matches the entities whose property is one of the arguments, none matching nothing and the {@code null} literal
+     * matching those having no such value.
      *
      * @param comparison The comparison to build the predicate of
      * @return The corresponding predicate
      */
     static Predicate in(RsqlComparison comparison) {
-        return comparison.path().in(comparison.values());
+        Path<Object> path = comparison.path();
+        List<@Nullable Object> values = comparison.values();
+        List<@Nullable Object> present = values.stream().filter(Objects::nonNull).toList();
+        if (present.size() == values.size()) {
+            return path.in(values);
+        }
+
+        // No database equals anything to a null, nor tells what differs from one
+        Predicate isNull = isNull(comparison);
+        return present.isEmpty() ? isNull : comparison.criteriaBuilder().or(path.in(present), isNull);
     }
 
     /**
-     * Matches the entities whose property is none of the arguments, none matching everything.
+     * Matches the entities whose property is none of the arguments, none matching everything and the {@code null}
+     * literal leaving out those having no such value.
      *
      * @param comparison The comparison to build the predicate of
      * @return The corresponding predicate

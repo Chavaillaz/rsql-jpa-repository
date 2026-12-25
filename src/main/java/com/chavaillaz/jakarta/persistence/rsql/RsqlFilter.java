@@ -299,7 +299,7 @@ public final class RsqlFilter<E> {
      * @return {@code true} if the comparison matches a property having no value, {@code false} otherwise
      */
     private static boolean matchesNull(ComparisonPredicate predicate, List<String> arguments) {
-        if (predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.EQUAL)) {
+        if (predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.EQUAL) || predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.IN)) {
             return arguments.stream().anyMatch(RsqlComparison::isNull);
         }
         return predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.IS_NULL)
