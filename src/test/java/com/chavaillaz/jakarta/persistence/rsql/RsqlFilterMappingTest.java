@@ -5,13 +5,17 @@ import static jakarta.persistence.FetchType.LAZY;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.ForeignKey;
 import jakarta.persistence.Id;
 import jakarta.persistence.Inheritance;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
@@ -21,12 +25,17 @@ import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.UnaryOperator;
 
+import cz.jirutka.rsql.parser.ast.Arity;
+import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import org.hibernate.annotations.SoftDelete;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 
@@ -36,6 +45,12 @@ import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
  */
 @DisplayName("RsqlFilter on other mappings")
 class RsqlFilterMappingTest extends HibernateTest {
+
+    /**
+     * A dialect holding an operator of an application, which matches what has no value as some of the default ones do.
+     */
+    private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT.withOperator(new ComparisonOperator("=missing=", Arity.nary(0)),
+            comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
 
     @BeforeAll
     static void setupAll() {
@@ -69,7 +84,15 @@ class RsqlFilterMappingTest extends HibernateTest {
         inspection.id = id;
         inspection.crate = crate;
         inspection.grade = grade;
+        inspection.certificate = "C" + id;
         return inspection;
+    }
+
+    private static Check check(@Nullable String grade) {
+        Check check = new Check();
+        check.port = "Genoa";
+        check.grade = grade;
+        return check;
     }
 
     /**
@@ -83,7 +106,7 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     private List<Long> ids(String rsql, boolean joined) {
         return inTransaction(entityManager -> {
-            RsqlFilter<Crate> filter = RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), Crate.class, entityManager.getMetamodel());
+            RsqlFilter<Crate> filter = RsqlFilter.of(DIALECT.parse(rsql), Crate.class, entityManager.getMetamodel(), DIALECT, UnaryOperator.identity());
             CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
             CriteriaQuery<Crate> query = criteriaBuilder.createQuery(Crate.class);
             Root<Crate> root = query.from(Crate.class);
@@ -95,24 +118,55 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     /**
      * Hibernate left joins a softly deleted collection, which it does not support in a subquery starting from an entity
-     * of the query.
+     * of the query, and which gives a crate having no element a null to compare. The key in a join table tells nothing
+     * then, outliving a deleted element.
      */
-    @Test
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"inspections.grade", "sharedInspections.grade", "certifiedInspections.grade", "checks.grade", "batch.inspections.grade", "inspections.crate.importer.name"})
     @DisplayName("means the same behind a softly deleted collection, whatever the comparison is combined with")
-    void filtersOnASoftlyDeletedCollection() {
-        Crate uninspected = crate(1);
-        Crate ungraded = crate(2);
-        Crate graded = crate(3);
-        Crate forgotten = crate(4);
-        persist(uninspected, ungraded, graded, forgotten, inspection(1, ungraded, null), inspection(2, graded, "A"), inspection(3, forgotten, "A"));
-        runInTransaction(entityManager -> entityManager.remove(entityManager.find(Inspection.class, 3L)));
+    void filtersOnASoftlyDeletedCollection(String property) {
+        Importer importer = importer(1, "A");
+        Inspection ungraded = inspection(1, crate(2), null);
+        Inspection graded = inspection(2, crate(3, importer), "A");
+        Inspection removed = inspection(3, crate(4, importer), "A");
+        for (Inspection inspection : List.of(ungraded, graded, removed)) {
+            inspection.crate.sharedInspections.add(inspection);
+            inspection.crate.certifiedInspections.add(inspection);
+            inspection.crate.checks.add(check(inspection.grade));
+            inspection.crate.batch.add(inspection.crate);
+        }
+        persist(importer, crate(1), ungraded.crate, graded.crate, removed.crate, ungraded, graded, removed);
+        runInTransaction(entityManager -> {
+            entityManager.find(Crate.class, 4L).checks.clear();
+            entityManager.remove(entityManager.find(Inspection.class, 3L));
+        });
 
-        assertThat(ids("inspections.grade==A")).as("the inspection of the last crate was removed").containsExactly(3L);
+        assertThat(ids(property + "==A")).as("the element of the last crate was removed").containsExactly(3L);
+        assertThat(ids(property + "==null")).as("the first crate has no element, and the last one no more").containsExactly(2L);
+        assertThat(ids(property + "==null,id==0")).as("next to another alternative").containsExactly(2L);
+        assertThat(ids("%1$s==null;%1$s==null".formatted(property))).as("next to another condition").containsExactly(2L);
+        assertThat(ids(property + "=out=()")).containsExactly(2L, 3L);
+        assertThat(ids(property + "=missing=")).as("with an operator of an application").containsExactly(2L);
+    }
 
-        List<Long> alone = ids("inspections.grade==null");
-        assertThat(alone).contains(2L).doesNotContain(3L);
-        assertThat(ids("inspections.grade==null,id==0")).as("next to another alternative").isEqualTo(alone);
-        assertThat(ids("inspections.grade==null;inspections.grade==null")).as("next to another condition").isEqualTo(alone);
+    @Test
+    @DisplayName("does not find a softly deleted element by its key, which a join table still holds")
+    void comparesTheKeyOfASoftlyDeletedElement() {
+        Inspection kept = inspection(1, crate(1), "A");
+        Inspection removed = inspection(2, crate(2), "A");
+        for (Inspection inspection : List.of(kept, removed)) {
+            inspection.crate.sharedInspections.add(inspection);
+            inspection.crate.certifiedInspections.add(inspection);
+        }
+        persist(kept.crate, removed.crate, kept, removed);
+        runInTransaction(entityManager -> entityManager.remove(entityManager.find(Inspection.class, 2L)));
+
+        assertThat(ids("sharedInspections.id==1")).containsExactly(1L);
+        assertThat(ids("sharedInspections.id==2")).isEmpty();
+        assertThat(ids("sharedInspections.id!=1")).isEmpty();
+        assertThat(ids("sharedInspections.id!=null")).containsExactly(1L);
+        assertThat(ids("certifiedInspections.certificate==C2")).as("held by another column than the identifier").isEmpty();
+        assertThat(ids("certifiedInspections.certificate!=null")).containsExactly(1L);
     }
 
     /**
@@ -129,6 +183,7 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         assertThat(ids("importer==null,importer.name==Java")).containsExactly(1L, 2L);
         assertThat(ids("importer!=null,importer.name==Java")).containsExactly(2L, 3L);
+        assertThat(ids("importer.name==null")).as("what a missing importer had being read as null").containsExactly(1L, 3L);
     }
 
     /**
@@ -189,6 +244,20 @@ class RsqlFilterMappingTest extends HibernateTest {
         @OneToMany(mappedBy = "crate")
         private List<Inspection> inspections = new ArrayList<>();
 
+        @ManyToMany
+        private List<Inspection> sharedInspections = new ArrayList<>();
+
+        @ManyToMany
+        @JoinTable(name = "crate_certificate", inverseJoinColumns = @JoinColumn(referencedColumnName = "certificate"))
+        private List<Inspection> certifiedInspections = new ArrayList<>();
+
+        @SoftDelete
+        @ElementCollection
+        private List<Check> checks = new ArrayList<>();
+
+        @ManyToMany
+        private List<Crate> batch = new ArrayList<>();
+
     }
 
     @Entity(name = "Barrel")
@@ -218,8 +287,20 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         private @Nullable String grade;
 
+        @Column(unique = true)
+        private String certificate;
+
         @ManyToOne(fetch = LAZY)
         private Crate crate;
+
+    }
+
+    @Embeddable
+    static class Check {
+
+        private String port;
+
+        private @Nullable String grade;
 
     }
 

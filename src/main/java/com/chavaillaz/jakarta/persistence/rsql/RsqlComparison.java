@@ -159,7 +159,8 @@ public final class RsqlComparison {
      * <p>
      * An association or a collection the property is reached through is joined, and so is the compared property
      * itself when it is a collection, its elements being compared one by one within the correlated subquery of the
-     * comparison.
+     * comparison. An association is left joined, the property being null for an entity not having it: an {@code is null}
+     * or a negated subquery matches that entity, unless a collection behind the association has to hold an element.
      *
      * @param <T> The type of the compared values, inferred from the call site
      * @return The path of the compared property
@@ -324,7 +325,7 @@ public final class RsqlComparison {
             throw new IllegalArgumentException("Cannot filter on collection property " + selector());
         }
         requireNoNul(argument);
-        if ("null".equalsIgnoreCase(argument.trim())) {
+        if (isNull(argument)) {
             return null;
         }
         Object value;
@@ -346,6 +347,16 @@ public final class RsqlComparison {
                     .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH), value.getClass().getSimpleName(), target.getSimpleName()));
         }
         return value;
+    }
+
+    /**
+     * Tells whether an argument is the {@code null} literal of the RSQL convention, whatever its case.
+     *
+     * @param argument The argument to check
+     * @return {@code true} if the argument stands for the absence of a value, {@code false} otherwise
+     */
+    static boolean isNull(String argument) {
+        return "null".equalsIgnoreCase(argument.trim());
     }
 
     /**

@@ -246,17 +246,24 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     /**
-     * The associations are left joined where several comparisons reach through them, which reads the name and the
-     * country of a missing roaster as null.
+     * A comparison alone, several ones sharing a subquery and one of an operator of its own each reach through the
+     * association their own way.
      */
     @Test
-    @DisplayName("matches nothing behind an association the entity does not have, not even null, but another alternative")
-    void matchesNothingBehindAMissingAssociation() {
+    @DisplayName("reads what is behind an association the entity does not have as null")
+    void readsNullBehindAMissingAssociation() {
         persist(coffee("Xigera"));
 
-        assertThat(count("roaster.name==null,roaster.country=null=")).isZero();
-        assertThat(count("roaster.name=out=();roaster.country=out=(Panama)")).as("every coffee but Xigera").isEqualTo(7);
-        assertThat(names("roaster.name==null,roaster.country==Panama,name==Xigera")).containsExactly("Xigera");
+        assertThat(names("roaster.name==null")).containsExactly("Xigera");
+        assertThat(names("roaster.name==null;roaster.country=null=")).containsExactly("Xigera");
+        assertThat(names("roaster.name==Nobody,name==Xigera")).as("by another alternative").containsExactly("Xigera");
+        assertThat(count("roaster.name!=Nobody")).as("every coffee but Xigera, null being no other name").isEqualTo(7);
+        assertThat(count("roaster.name=out=();roaster.country=out=(Panama)")).as("nor another country").isEqualTo(7);
+
+        ComparisonOperator missing = new ComparisonOperator("=missing=", Arity.nary(0));
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withOperator(missing, comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
+        assertThat(countWith(dialect, "roaster.name=missing=")).isOne();
+        assertThat(countWith(dialect, "notes.flavour=missing=")).as("where a collection has to hold an element").isZero();
     }
 
     /**
@@ -364,6 +371,7 @@ class RsqlQueriesTest extends HibernateTest {
             "decafLabel=null=    : 8",
             "decafLabel=notnull= : 0",
             "notes.flavour=null= : 0",
+            "roaster.name=null=    : 1",
             "roaster.name=notnull= : 7",
     })
     @DisplayName("matches the entities having a property or not with the null operators")
