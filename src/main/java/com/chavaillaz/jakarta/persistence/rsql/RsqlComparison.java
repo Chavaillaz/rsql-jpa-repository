@@ -149,7 +149,7 @@ public final class RsqlComparison {
     /**
      * Gets the Java type of the compared values, the element type when a collection is compared, as the metamodel
      * reports it, or as the entity sets it for an attribute a generic superclass declares, a primitive being reported as
-     * its wrapper so that a value read for it fits.
+     * its wrapper so that a value read for it fits. A {@link java.util.Date} is one whatever type Hibernate binds it as.
      *
      * @return The Java type of the compared values
      */
