@@ -176,6 +176,10 @@ superclass declares it, as an identifier often is:
 - **A value type of the application** exposing a static `valueOf(String)` method, the convention the JDK value
   types follow; teach the dialect any other one, see [Extending the dialect](#extending-the-dialect).
 
+A time written with more digits than the database is sent is cut rather than rounded, so that the last nanosecond of a
+day, `23:59:59.999999999`, is never compared as midnight. A `LocalTime` is sent in milliseconds, a date and time in
+microseconds to PostgreSQL and MySQL, and in steps of 100 nanoseconds to SQL Server.
+
 The `null` literal, whatever its case, stands for the absence of a value rather than for the text `null`, so that
 `decafLabel==null` matches the entities having none.
 
