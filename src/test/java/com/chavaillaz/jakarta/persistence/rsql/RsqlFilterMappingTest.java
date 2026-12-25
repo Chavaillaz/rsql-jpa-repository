@@ -13,6 +13,7 @@ import jakarta.persistence.Convert;
 import jakarta.persistence.Converter;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Embeddable;
+import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Enumerated;
@@ -23,6 +24,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.MapsId;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OneToOne;
@@ -32,6 +34,7 @@ import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.persistence.metamodel.Metamodel;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,6 +48,7 @@ import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import org.apache.commons.lang3.StringUtils;
 import org.hibernate.annotations.Nationalized;
 import org.hibernate.annotations.SoftDelete;
+import org.hibernate.annotations.processing.Exclude;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -56,7 +60,8 @@ import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 
 /**
  * Filters entities mapped in ways the coffees are not, which Hibernate translates differently: some of their rows are
- * softly deleted, or missing where the database does not enforce a foreign key, and they have subtypes.
+ * softly deleted, or missing where the database does not enforce a foreign key, they have subtypes, and they share
+ * generic superclasses and embeddables.
  */
 @DisplayName("RsqlFilter on other mappings")
 class RsqlFilterMappingTest extends HibernateTest {
@@ -69,7 +74,7 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     @BeforeAll
     static void setupAll() {
-        setupSessionFactory(Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class);
+        setupSessionFactory(Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class);
     }
 
     private static Crate crate(long id) {
@@ -137,6 +142,26 @@ class RsqlFilterMappingTest extends HibernateTest {
         Declaration declaration = new Declaration();
         declaration.crate = crate;
         return declaration;
+    }
+
+    private static Crate crate(long id, Region region) {
+        Crate crate = crate(id);
+        crate.region = region;
+        return crate;
+    }
+
+    private static Region region(long id, @Nullable Region parent) {
+        Region region = new Region();
+        region.id = id;
+        region.parent = parent;
+        return region;
+    }
+
+    private static <T> Range<T> range(T first, T last) {
+        Range<T> range = new Range<>();
+        range.first = first;
+        range.last = last;
+        return range;
     }
 
     /**
@@ -329,6 +354,35 @@ class RsqlFilterMappingTest extends HibernateTest {
     }
 
     /**
+     * The metamodel of JPA reports such an attribute as an {@link Object}, which no argument is read as.
+     */
+    @Test
+    @DisplayName("reads an attribute declared by a type parameter as the type the entity sets for it, at any depth")
+    void filtersOnGenericAttributes() {
+        Region ethiopia = region(1, null);
+        Region sidamo = region(2, ethiopia);
+        Region yirgacheffe = region(3, sidamo);
+        ethiopia.neighbours.add(sidamo);
+        sidamo.neighbours.add(yirgacheffe);
+        sidamo.code = "SI";
+        yirgacheffe.harvest = range(LocalDate.of(2024, 10, 1), LocalDate.of(2024, 12, 31));
+        Crate sealed = crate(1, ethiopia);
+        sealed.seals = range("a_1", "a_9");
+        persist(ethiopia, sidamo, yirgacheffe, sealed, crate(2, sidamo), crate(3, yirgacheffe));
+
+        assertThat(ids("region.id==1")).containsExactly(1L);
+        assertThat(ids("region.id=gt=1")).containsExactly(2L, 3L);
+        assertThat(ids("region.parent.parent.id==1")).as("behind an association declared by one as well").containsExactly(3L);
+        assertThat(ids("region.neighbours.neighbours.id=in=(3)")).as("or a collection").containsExactly(1L);
+        assertThatIllegalArgumentException().isThrownBy(() -> ids("region.id==one"))
+                .withMessage("Cannot filter on property region.id with argument 'one', not a valid Long");
+
+        assertThat(ids("region.code==SI")).as("which a converter stores as another text").containsExactly(2L);
+        assertThat(ids("region.harvest.first=ge=2024-10-01")).as("of an embeddable").containsExactly(3L);
+        assertThat(ids("seals.first==a*")).as("of the same embeddable with another type").containsExactly(1L);
+    }
+
+    /**
      * The subquery of a collection cannot start from such a root, where Hibernate forgets the subtype or the table of the
      * crates.
      */
@@ -435,6 +489,12 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Convert(converter = PaddingConverter.class)
         private @Nullable String code;
 
+        @ManyToOne(fetch = LAZY)
+        private @Nullable Region region;
+
+        @Embedded
+        private @Nullable Range<String> seals;
+
     }
 
     @Entity(name = "Barrel")
@@ -496,6 +556,48 @@ class RsqlFilterMappingTest extends HibernateTest {
         @OneToOne(fetch = LAZY)
         @JoinColumn(name = "id")
         private Crate crate;
+
+    }
+
+    /**
+     * What lies within another one of its kind and next to others, such as a region. A static metamodel of it and of what
+     * extends it would hold raw types, which the compiler warns about.
+     */
+    @Exclude
+    @MappedSuperclass
+    static class Nested<I, C, T> {
+
+        @Id
+        protected I id;
+
+        protected @Nullable C code;
+
+        @ManyToOne(fetch = LAZY)
+        protected @Nullable T parent;
+
+        @ManyToMany
+        protected List<T> neighbours = new ArrayList<>();
+
+    }
+
+    @Exclude
+    @Entity(name = "Region")
+    @Table(name = "region")
+    @Convert(attributeName = "code", converter = ReversingConverter.class)
+    static class Region extends Nested<Long, String, Region> {
+
+        @Embedded
+        private @Nullable Range<LocalDate> harvest;
+
+    }
+
+    @Exclude
+    @Embeddable
+    static class Range<T> {
+
+        private T first;
+
+        private T last;
 
     }
 
