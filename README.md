@@ -233,6 +233,9 @@ wrong result.
   as a whole, such as `notes.coffee==null`, and an operator of your own count four times as much once they reach
   through something, and so does `roaster==null` where the roaster has to be looked up, as one that may be softly
   deleted.
+- **An expression holding more than 2,000 arguments**, one ordering an enumeration counting for each of its constants,
+  which the statement lists. Each of them is a parameter of the statement, of which SQL Server takes 2,100 at most, those
+  of the page and of your own conditions included, while Oracle takes seconds to bind 10,000.
 - **An expression nesting its parentheses deeper than `RsqlDialect.MAX_NESTING_DEPTH`** levels, refused
   before the parser recurses into them, since a few kilobytes of parentheses are otherwise enough to overflow the
   stack of the parser, of the translation and of the persistence provider alike.

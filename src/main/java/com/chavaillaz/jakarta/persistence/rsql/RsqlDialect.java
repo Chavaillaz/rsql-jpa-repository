@@ -186,9 +186,9 @@ public final class RsqlDialect {
      * An attribute counts one, and four times as much for each collection its selector goes through before it:
      * {@code roaster.name==Kaldi} counts 2 and {@code notes.flavour==Citrus} 5, as does
      * {@code certifications==Organic}, whose elements are compared. A comparison counts once however many arguments
-     * it has. An association compared as a whole and an operator of your own count four times as much once they reach
-     * through something, since they may join more than that, and so does an association which may be softly deleted, see
-     * {@link RsqlFilter}.
+     * it has, a query holding 2,000 of them at most. An association compared as a whole and an operator of your own count
+     * four times as much once they reach through something, since they may join more than that, and so does an association
+     * which may be softly deleted, see {@link RsqlFilter}.
      *
      * @param maxAttributes The number of attributes a query may name
      * @return The corresponding dialect
