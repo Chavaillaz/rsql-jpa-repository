@@ -22,6 +22,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Inheritance;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
+import jakarta.persistence.Lob;
 import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.MappedSuperclass;
@@ -353,6 +354,22 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("code==ab*")).as("a text stored in another case and padded still matches a pattern").containsExactly(1L, 2L);
     }
 
+    @Test
+    @DisplayName("refuses to compare a large object an attribute converter fills to anything but null, as any other")
+    void refusesALargeObjectStoredAsAnother() {
+        Crate crate = crate(1);
+        crate.manifest = "Geisha";
+        persist(crate, crate(2));
+
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> ids("manifest==Geisha"))
+                .withMessage("Cannot filter on property manifest with ==");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> ids("manifest!=Geisha"))
+                .withMessage("Cannot filter on property manifest with !=");
+        assertThat(ids("manifest==null")).containsExactly(2L);
+    }
+
     /**
      * The metamodel of JPA reports such an attribute as an {@link Object}, which no argument is read as.
      */
@@ -488,6 +505,10 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         @Convert(converter = PaddingConverter.class)
         private @Nullable String code;
+
+        @Lob
+        @Convert(converter = ReversingConverter.class)
+        private @Nullable String manifest;
 
         @ManyToOne(fetch = LAZY)
         private @Nullable Region region;

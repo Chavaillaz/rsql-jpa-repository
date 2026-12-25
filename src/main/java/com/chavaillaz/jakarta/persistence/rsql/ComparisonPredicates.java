@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
  * A string compared with {@code ==} or {@code !=} is matched against its argument as a pattern, where {@code *}
  * stands for any characters, ignoring the case, which is the RSQL convention, unless an attribute converter stores it
  * as another text; anything else is compared to the very value its argument spells, the {@code null} literal comparing a
- * property to nothing.
+ * property to nothing. A large object only compares to that literal, and has no order.
  * <p>
  * A pattern is lowered in the root locale rather than in the default one, so that the same filter means the same
  * wherever the application runs. One holding a letter some database lowers its own way, such as the I of Istanbul,
@@ -50,6 +50,7 @@ final class ComparisonPredicates {
         if (value == null) {
             return criteriaBuilder.isNull(comparison.path());
         }
+        comparison.requireNoLargeObject();
         if (value instanceof String text) {
             return matches(comparison, text);
         }
@@ -69,6 +70,7 @@ final class ComparisonPredicates {
         if (value == null) {
             return criteriaBuilder.isNotNull(comparison.path());
         }
+        comparison.requireNoLargeObject();
         if (value instanceof String text) {
             return criteriaBuilder.not(matches(comparison, text));
         }
@@ -171,6 +173,9 @@ final class ComparisonPredicates {
         Path<Object> path = comparison.path();
         List<@Nullable Object> values = comparison.values();
         List<@Nullable Object> present = values.stream().filter(Objects::nonNull).toList();
+        if (!present.isEmpty()) {
+            comparison.requireNoLargeObject();
+        }
         if (present.size() == values.size()) {
             return path.in(values);
         }
