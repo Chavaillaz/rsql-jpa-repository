@@ -5,6 +5,9 @@ import static jakarta.persistence.criteria.JoinType.INNER;
 import static jakarta.persistence.criteria.JoinType.LEFT;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
+import static org.apache.commons.lang3.reflect.TypeUtils.containsTypeVariables;
+import static org.apache.commons.lang3.reflect.TypeUtils.getTypeArguments;
+import static org.apache.commons.lang3.reflect.TypeUtils.unrollVariables;
 
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
@@ -19,7 +22,11 @@ import jakarta.persistence.metamodel.Metamodel;
 import jakarta.persistence.metamodel.PluralAttribute;
 import jakarta.persistence.metamodel.SetAttribute;
 import jakarta.persistence.metamodel.SingularAttribute;
-import jakarta.persistence.metamodel.Type;
+import java.lang.reflect.Field;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -143,7 +150,7 @@ final class PropertyPath {
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
         List<Step> steps = steps(attributes, compared.isAssociation() && isRowCompared(metamodel, entityType, attributes));
-        return new PropertyPath(selector, steps, javaTypeOf(compared), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
+        return new PropertyPath(selector, steps, javaTypeOf(entityType, attributes), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
     }
 
     /**
@@ -178,20 +185,53 @@ final class PropertyPath {
      * @return The corresponding managed type, or {@code null} when nothing can be navigated behind the attribute
      */
     private static @Nullable ManagedType<?> navigableType(Attribute<?, ?> attribute) {
-        Type<?> type = attribute instanceof PluralAttribute<?, ?, ?> plural
+        jakarta.persistence.metamodel.Type<?> type = attribute instanceof PluralAttribute<?, ?, ?> plural
                 ? plural.getElementType()
                 : ((SingularAttribute<?, ?>) attribute).getType();
         return type instanceof ManagedType<?> managed ? managed : null;
     }
 
     /**
-     * Gets the Java type of the compared values, which is the element type of a collection.
+     * Gets the Java type of the compared values, which is the element type of a collection. Hibernate before 7.3 reports
+     * a {@link java.util.Date} as the type of {@code java.sql} it binds it as, whose arguments are written otherwise.
      *
-     * @param attribute The compared attribute
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
      * @return The corresponding type
      */
-    private static Class<?> javaTypeOf(Attribute<?, ?> attribute) {
-        return attribute instanceof PluralAttribute<?, ?, ?> plural ? plural.getBindableJavaType() : attribute.getJavaType();
+    private static Class<?> javaTypeOf(Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
+        Class<?> type = compared instanceof PluralAttribute<?, ?, ?> plural ? plural.getBindableJavaType() : compared.getJavaType();
+        boolean date = java.util.Date.class.isAssignableFrom(type) && declaredTypeOf(entityType, attributes) == java.util.Date.class;
+        return date ? java.util.Date.class : type;
+    }
+
+    /**
+     * Gets the type the compared attribute is declared with, the one of its elements for a collection. A type parameter
+     * is replaced by what the entity sets for it, or the attribute leading to a generic embeddable.
+     *
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
+     * @return The corresponding type, or {@code null} when nothing tells it
+     */
+    private static @Nullable Type declaredTypeOf(Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        int last = attributes.size() - 1;
+        Attribute<?, ?> attribute = attributes.get(last);
+        Member member = attribute.getJavaMember();
+        Type declared = switch (member) {
+            case Field field -> field.getGenericType();
+            case Method getter -> getter.getGenericReturnType();
+            case null, default -> null;
+        };
+        if (attribute.isCollection() && declared instanceof ParameterizedType collection) {
+            Type[] arguments = collection.getActualTypeArguments();
+            declared = arguments[arguments.length - 1];
+        }
+        if (declared == null || !containsTypeVariables(declared)) {
+            return declared;
+        }
+        Type owner = last == 0 ? entityType : declaredTypeOf(entityType, attributes.subList(0, last));
+        return owner == null ? null : unrollVariables(getTypeArguments(owner, member.getDeclaringClass()), declared);
     }
 
     /**
