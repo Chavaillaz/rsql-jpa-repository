@@ -180,7 +180,8 @@ public final class RsqlComparison {
     }
 
     /**
-     * Gets the path of the compared property as an ordered expression, for a comparison ordering it.
+     * Gets the path of the compared property as an ordered expression, for a comparison ordering it. The database
+     * orders what the column holds, which is not the order of the constants of an enumeration when it holds their names.
      *
      * @param <Y> The type of the compared values, inferred from the call site
      * @return The path of the compared property

@@ -1,6 +1,7 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static jakarta.persistence.ConstraintMode.NO_CONSTRAINT;
+import static jakarta.persistence.EnumType.STRING;
 import static jakarta.persistence.FetchType.LAZY;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -10,6 +11,7 @@ import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.ForeignKey;
 import jakarta.persistence.Id;
 import jakarta.persistence.Inheritance;
@@ -75,6 +77,12 @@ class RsqlFilterMappingTest extends HibernateTest {
     private static Crate crate(long id, Importer importer) {
         Crate crate = crate(id);
         crate.importer = importer;
+        return crate;
+    }
+
+    private static Crate crate(long id, Weight weight) {
+        Crate crate = crate(id);
+        crate.weight = weight;
         return crate;
     }
 
@@ -309,6 +317,26 @@ class RsqlFilterMappingTest extends HibernateTest {
         return RsqlFilter.of(RsqlDialect.DEFAULT.parse("labels==Fragile"), Barrel.class, entityManager.getMetamodel());
     }
 
+    /**
+     * The column holds the names of the constants, the last of which comes first in the alphabetical order.
+     */
+    @Test
+    @DisplayName("orders the constants of an enumeration as they are declared, whatever the column holds")
+    void ordersAnEnumeration() {
+        persist(crate(1, Weight.LIGHT), crate(2, Weight.MEDIUM), crate(3, Weight.HEAVY), crate(4));
+
+        assertThat(ids("weight=gt=LIGHT")).containsExactly(2L, 3L);
+        assertThat(ids("weight=ge=MEDIUM")).containsExactly(2L, 3L);
+        assertThat(ids("weight=lt=MEDIUM")).containsExactly(1L);
+        assertThat(ids("weight=le=MEDIUM")).containsExactly(1L, 2L);
+        assertThat(ids("weight=gt=HEAVY")).as("nothing comes after the last constant").isEmpty();
+        assertThat(ids("weight=ge=null")).as("nor is ordered against a null").isEmpty();
+    }
+
+    enum Weight {
+        LIGHT, MEDIUM, HEAVY
+    }
+
     @Entity(name = "Crate")
     @Table(name = "crate")
     @Inheritance(strategy = JOINED)
@@ -316,6 +344,9 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         @Id
         private Long id;
+
+        @Enumerated(STRING)
+        private @Nullable Weight weight;
 
         @ElementCollection
         private List<String> labels = new ArrayList<>();

@@ -7,6 +7,8 @@ import jakarta.persistence.criteria.Predicate;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.IntPredicate;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 
@@ -73,7 +75,7 @@ final class ComparisonPredicates {
      * @return The corresponding predicate
      */
     static Predicate greaterThan(RsqlComparison comparison) {
-        return order(comparison, CriteriaBuilder::greaterThan);
+        return order(comparison, CriteriaBuilder::greaterThan, sign -> sign > 0);
     }
 
     /**
@@ -83,7 +85,7 @@ final class ComparisonPredicates {
      * @return The corresponding predicate
      */
     static Predicate greaterThanOrEqual(RsqlComparison comparison) {
-        return order(comparison, CriteriaBuilder::greaterThanOrEqualTo);
+        return order(comparison, CriteriaBuilder::greaterThanOrEqualTo, sign -> sign >= 0);
     }
 
     /**
@@ -93,7 +95,7 @@ final class ComparisonPredicates {
      * @return The corresponding predicate
      */
     static Predicate lessThan(RsqlComparison comparison) {
-        return order(comparison, CriteriaBuilder::lessThan);
+        return order(comparison, CriteriaBuilder::lessThan, sign -> sign < 0);
     }
 
     /**
@@ -103,7 +105,7 @@ final class ComparisonPredicates {
      * @return The corresponding predicate
      */
     static Predicate lessThanOrEqual(RsqlComparison comparison) {
-        return order(comparison, CriteriaBuilder::lessThanOrEqualTo);
+        return order(comparison, CriteriaBuilder::lessThanOrEqualTo, sign -> sign <= 0);
     }
 
     /**
@@ -160,16 +162,25 @@ final class ComparisonPredicates {
 
     /**
      * Orders the property of a comparison against its argument, the path being refused for a property nothing
-     * orders and the argument being read as the very type of that property.
+     * orders and the argument being read as the very type of that property. An enumeration follows the order of its
+     * constants, where its column may hold their names or what an attribute converter makes of them.
      *
      * @param comparison The comparison to build the predicate of
      * @param ordering   The ordering comparison to build
+     * @param matching   Whether a constant matches, given the sign of its comparison to the argument
      * @return The corresponding predicate
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
-    private static Predicate order(RsqlComparison comparison, Ordering ordering) {
+    private static Predicate order(RsqlComparison comparison, Ordering ordering, IntPredicate matching) {
+        Path<Comparable<Object>> path = comparison.orderedPath();
+        Object value = comparison.value();
+        if (value instanceof Enum<?> constant) {
+            return path.in(Stream.of(constant.getDeclaringClass().getEnumConstants())
+                    .filter(other -> matching.test(other.ordinal() - constant.ordinal()))
+                    .toList());
+        }
         // Both sides hold the very type of the compared property, which the ordered path checked to be comparable
-        return ordering.compare(comparison.criteriaBuilder(), comparison.orderedPath(), (Comparable) comparison.value());
+        return ordering.compare(comparison.criteriaBuilder(), path, (Comparable) value);
     }
 
     /**
