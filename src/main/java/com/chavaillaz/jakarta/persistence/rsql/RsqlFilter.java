@@ -53,10 +53,12 @@ import org.hibernate.query.criteria.JpaTreatedPath;
  * <p>
  * A comparison to an association as a whole, or whose operator is not one of {@link RsqlDialect#DEFAULT}, is
  * evaluated in a subquery of its own once it reaches through something: either may join more than what it reaches
- * through, which must not restrict the other comparisons. So is one going from an association to a collection, and
- * to no further one: every entity having that association shares the elements, which are joined there rather than
- * looked up again for each of these entities until a page is full. So is any comparison leading to a collection
- * within an alternative of an OR, or to a softly deleted one.
+ * through, which must not restrict the other comparisons. So is one to an association of the entity whose mapping
+ * ignores a row that is softly deleted, hidden or missing, which counts as none then, and one to an association mapped
+ * by an entity sharing the identifier. So is one going from an association to a collection, and to no further one: every
+ * entity having that association shares the elements, which are joined there rather than looked up again for each of
+ * these entities until a page is full. So is any comparison leading to a collection within an alternative of an OR, or
+ * to a softly deleted one.
  * <p>
  * The associations can also be joined on the very root of a query that allows it, as a search or a count does, see
  * {@link #toJoinedPredicate(CriteriaBuilder, CommonAbstractCriteria, Root)}.
@@ -317,8 +319,8 @@ public final class RsqlFilter<E> {
      * Builds the predicate of this filter on the given root, reading the arguments of its comparisons and
      * navigating their properties, which may be called as often as a query applies its criteria. Nothing is joined on
      * that root, so that the predicate can restrict any query, a deletion or one taking a lock included. Hibernate
-     * itself still joins the row of an association of the entity compared as a whole, where its foreign key does not
-     * tell whether there is one.
+     * itself still joins an association of the entity compared as a whole where it is mapped by its other side, unless
+     * that side shares the identifier.
      *
      * @param criteriaBuilder The builder to create the predicate with
      * @param query           The query or deletion the predicate restricts, which the subquery of a comparison

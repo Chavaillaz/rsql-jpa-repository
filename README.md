@@ -129,10 +129,10 @@ elements themselves, such as the `blend.share` of a blend component. A selector 
 not have, or reaching through an attribute that has none, such as `name.origin`, is rejected.
 
 An association or an embeddable named as the last attribute of a selector is compared as a whole, which only the
-`null` argument and the null operators do: `roaster==null` matches the entities having no roaster and
-`roaster=notnull=` those having one. A collection of entities or embeddables, on the other hand, is rejected as
-one, `roaster.coffees==null` comparing nothing an argument can be read as; compare an attribute of its elements
-instead, as `roaster.coffees.name==Geisha` does.
+`null` argument and the null operators do: `roaster==null` matches the entities having no roaster, a softly deleted
+one counting as none, and `roaster=notnull=` those having one. A collection of entities or embeddables, on the other
+hand, is rejected as one, `roaster.coffees==null` comparing nothing an argument can be read as; compare an attribute
+of its elements instead, as `roaster.coffees.name==Geisha` does.
 
 ### Operators
 
@@ -221,7 +221,8 @@ wrong result.
   `certifications==Organic`, whose elements are compared. A comparison counts once however many arguments it has, so
   that `origin=in=(Ethiopia,Panama)` counts 1 where `origin==Ethiopia,origin==Panama` counts 2. An association compared
   as a whole, such as `notes.coffee==null`, and an operator of your own count four times as much once they reach
-  through something.
+  through something, and so does `roaster==null` where the roaster has to be looked up, as one that may be softly
+  deleted.
 - **An expression nesting its parentheses deeper than `RsqlDialect.MAX_NESTING_DEPTH`** levels, refused
   before the parser recurses into them, since a few kilobytes of parentheses are otherwise enough to overflow the
   stack of the parser, of the translation and of the persistence provider alike.

@@ -24,7 +24,10 @@ import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import org.hibernate.Version;
+import org.hibernate.metamodel.MappingMetamodel;
 import org.hibernate.metamodel.mapping.EntityAssociationMapping;
+import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
+import org.hibernate.metamodel.mapping.ForeignKeyDescriptor;
 import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.PluralAttributeMapping;
 import org.hibernate.metamodel.model.domain.spi.JpaMetamodelImplementor;
@@ -134,7 +137,8 @@ final class PropertyPath {
         }
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
-        return new PropertyPath(selector, steps(attributes), javaTypeOf(compared), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
+        List<Step> steps = steps(attributes, compared.isAssociation() && isRowCompared(metamodel, entityType, attributes));
+        return new PropertyPath(selector, steps, javaTypeOf(compared), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
     }
 
     /**
@@ -185,10 +189,11 @@ final class PropertyPath {
      * but not where the path goes through a collection behind it, an element of which has to exist: Hibernate supports no
      * outer join there in a subquery starting from a join of another query.
      *
-     * @param attributes The attributes of the path, in order
+     * @param attributes  The attributes of the path, in order
+     * @param rowCompared {@code true} to join the compared association as well, {@code false} to read it as a plain path
      * @return The corresponding steps, in the same order
      */
-    private static List<Step> steps(List<Attribute<?, ?>> attributes) {
+    private static List<Step> steps(List<Attribute<?, ?>> attributes, boolean rowCompared) {
         Step[] steps = new Step[attributes.size()];
         boolean joinsBehind = false;
         boolean collectionBehind = false;
@@ -196,7 +201,7 @@ final class PropertyPath {
             Attribute<?, ?> attribute = attributes.get(index);
             boolean last = index == attributes.size() - 1;
             boolean joined = attribute instanceof PluralAttribute<?, ?, ?>
-                    || (attribute.isAssociation() && !last)
+                    || (attribute.isAssociation() && (!last || rowCompared))
                     || (isEmbedded(attribute) && joinsBehind);
             JoinType join = attribute.isAssociation() && !attribute.isCollection() && !collectionBehind ? LEFT : INNER;
             steps[index] = new Step(attribute, joined ? join : null);
@@ -235,9 +240,29 @@ final class PropertyPath {
                 || mapping.determineSqlJoinType(null, SqlAstJoinType.INNER, false) != SqlAstJoinType.INNER;
     }
 
+    /**
+     * Tells whether Hibernate joins the row of the compared association rather than reading its foreign key, which may
+     * lead to a row softly deleted, hidden by a restriction or missing. It would inner join it, and drop the entities
+     * having none, so that the path left joins it instead. An association mapped by its other side has no foreign key to
+     * read, and is left joined by Hibernate itself, but not always where that side shares the identifier of this one.
+     *
+     * @param metamodel  The metamodel the attributes were looked up in
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
+     * @return {@code true} if the row of the compared association has to be left joined, {@code false} otherwise
+     */
+    private static boolean isRowCompared(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        return mappingOf(metamodel, entityType, attributes) instanceof EntityAssociationMapping association
+                && !association.isFkOptimizationAllowed()
+                && (association.getSideNature() == ForeignKeyDescriptor.Nature.KEY
+                        || association.getTargetKeyPropertyNames().contains(EntityIdentifierMapping.ID_ROLE_NAME));
+    }
+
     private static @Nullable ModelPart mappingOf(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        return metamodel instanceof JpaMetamodelImplementor model
-                ? model.getMappingMetamodel().getEntityDescriptor(entityType).findByPath(attributes.stream().map(Attribute::getName).collect(joining(".")))
+        // The metamodel of an entity manager leads to the one its factory gives, which holds the mappings
+        Metamodel holder = metamodel instanceof JpaMetamodelImplementor model ? model.getMappingMetamodel() : metamodel;
+        return holder instanceof MappingMetamodel mappings
+                ? mappings.getEntityDescriptor(entityType).findByPath(attributes.stream().map(Attribute::getName).collect(joining(".")))
                 : null;
     }
 
