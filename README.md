@@ -271,6 +271,11 @@ These criteria can restrict any query, a deletion or one taking a lock included,
 comparisons reaching through an association are evaluated in an `exists` subquery as well, a single one for those
 combined by the same operator.
 
+MySQL refuses a deletion or an update reading the table it changes, as one reaching through an association or a
+collection does. Hibernate ORM works around it since its version 7.3 when it uses its `MySQLDialect`, which
+`hibernate.dialect` has to name if MySQL is reached with the driver of MariaDB. With an earlier version, load the
+entities and delete them one by one, as `deleteAll(search(rsql))` does.
+
 ## Extending the dialect
 
 `RsqlDialect` is the RSQL a repository accepts: the comparison operators its queries may use, the predicate each of
