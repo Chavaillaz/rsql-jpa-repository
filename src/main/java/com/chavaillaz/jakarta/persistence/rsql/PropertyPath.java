@@ -1,12 +1,14 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.MAX_QUOTED_LENGTH;
+import static jakarta.persistence.criteria.JoinType.INNER;
 import static jakarta.persistence.criteria.JoinType.LEFT;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
 
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
 import jakarta.persistence.metamodel.ManagedType;
@@ -17,10 +19,13 @@ import jakarta.persistence.metamodel.Type;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import org.hibernate.Version;
+import org.hibernate.metamodel.mapping.EntityAssociationMapping;
+import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.PluralAttributeMapping;
 import org.hibernate.metamodel.model.domain.spi.JpaMetamodelImplementor;
 import org.hibernate.sql.ast.SqlAstJoinType;
@@ -83,7 +88,7 @@ final class PropertyPath {
         this.plural = plural;
         this.managed = managed;
         this.nestable = nestable;
-        this.joins = steps.stream().anyMatch(Step::joined);
+        this.joins = steps.stream().anyMatch(step -> step.join() != null);
     }
 
     /**
@@ -176,7 +181,9 @@ final class PropertyPath {
 
     /**
      * Decides how each attribute of a path is navigated, walking it backwards since an embeddable only has to be
-     * joined when something behind it is.
+     * joined when something behind it is. An association is left joined, what is behind one that is not set being null,
+     * but not where the path goes through a collection behind it, an element of which has to exist: Hibernate supports no
+     * outer join there in a subquery starting from a join of another query.
      *
      * @param attributes The attributes of the path, in order
      * @return The corresponding steps, in the same order
@@ -184,14 +191,17 @@ final class PropertyPath {
     private static List<Step> steps(List<Attribute<?, ?>> attributes) {
         Step[] steps = new Step[attributes.size()];
         boolean joinsBehind = false;
+        boolean collectionBehind = false;
         for (int index = attributes.size() - 1; index >= 0; index--) {
             Attribute<?, ?> attribute = attributes.get(index);
             boolean last = index == attributes.size() - 1;
             boolean joined = attribute instanceof PluralAttribute<?, ?, ?>
                     || (attribute.isAssociation() && !last)
                     || (isEmbedded(attribute) && joinsBehind);
-            steps[index] = new Step(attribute, joined);
+            JoinType join = attribute.isAssociation() && !attribute.isCollection() && !collectionBehind ? LEFT : INNER;
+            steps[index] = new Step(attribute, joined ? join : null);
             joinsBehind = joinsBehind || joined;
+            collectionBehind = collectionBehind || (attribute.isCollection() && !last);
         }
         return List.of(steps);
     }
@@ -208,14 +218,27 @@ final class PropertyPath {
      * @return {@code true} if the collections can be looked up that way, {@code false} otherwise
      */
     private static boolean isNestable(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        if (Version.getVersionString().startsWith("7.1.") || !(metamodel instanceof JpaMetamodelImplementor model)) {
-            return false;
-        }
-        return IntStream.range(0, attributes.size())
+        return !Version.getVersionString().startsWith("7.1.") && IntStream.range(0, attributes.size())
                 .filter(position -> attributes.get(position).isCollection())
-                .mapToObj(position -> attributes.subList(0, position + 1).stream().map(Attribute::getName).collect(joining(".")))
-                .allMatch(path -> model.getMappingMetamodel().getEntityDescriptor(entityType).findByPath(path) instanceof PluralAttributeMapping collection
-                        && collection.determineSqlJoinType(null, SqlAstJoinType.INNER, false) == SqlAstJoinType.INNER);
+                .mapToObj(position -> mappingOf(metamodel, entityType, attributes.subList(0, position + 1)))
+                .noneMatch(PropertyPath::isLeftJoined);
+    }
+
+    /**
+     * Tells whether Hibernate left joins a collection whatever it is asked, as it does a softly deleted one.
+     *
+     * @param collection The mapping of the collection
+     * @return {@code false} if the collection is joined as it is asked, {@code true} otherwise
+     */
+    private static boolean isLeftJoined(@Nullable ModelPart collection) {
+        return !(collection instanceof PluralAttributeMapping mapping)
+                || mapping.determineSqlJoinType(null, SqlAstJoinType.INNER, false) != SqlAstJoinType.INNER;
+    }
+
+    private static @Nullable ModelPart mappingOf(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        return metamodel instanceof JpaMetamodelImplementor model
+                ? model.getMappingMetamodel().getEntityDescriptor(entityType).findByPath(attributes.stream().map(Attribute::getName).collect(joining(".")))
+                : null;
     }
 
     private static boolean isEmbedded(Attribute<?, ?> attribute) {
@@ -283,6 +306,40 @@ final class PropertyPath {
      */
     boolean joins() {
         return joins;
+    }
+
+    /**
+     * Tells whether a comparison has to require the element its property is read from. An entity having none is compared
+     * as well where Hibernate left joins the collection, by a {@code null}, or by the key of a deleted element where a
+     * join table still holds it.
+     *
+     * @param metamodel   The metamodel this path was resolved against
+     * @param entityType  The type of the managed entity, which this path starts from
+     * @param matchesNull {@code true} if the comparison may match a property having no value, {@code false} otherwise
+     * @return {@code true} if the comparison may match an entity having no element, {@code false} otherwise
+     */
+    boolean needsElement(Metamodel metamodel, Class<?> entityType, boolean matchesNull) {
+        OptionalInt last = collections().max();
+        if (last.isEmpty()) {
+            return false;
+        }
+        int behind = last.getAsInt() + 1;
+        List<Attribute<?, ?>> attributes = steps.stream().<Attribute<?, ?>>map(Step::attribute).toList();
+        ModelPart collection = mappingOf(metamodel, entityType, attributes.subList(0, behind));
+        return isLeftJoined(collection) && (matchesNull || isElementKey(collection, attributes.get(behind)));
+    }
+
+    /**
+     * Tells whether an attribute of the elements of a collection belongs to the key a join table holds them by.
+     *
+     * @param collection The mapping of the collection
+     * @param attribute  The attribute of the elements
+     * @return {@code true} if the attribute is read from the join table, {@code false} if it is read from the element
+     */
+    private static boolean isElementKey(@Nullable ModelPart collection, Attribute<?, ?> attribute) {
+        return collection instanceof PluralAttributeMapping mapping
+                && mapping.getElementDescriptor() instanceof EntityAssociationMapping element
+                && element.getTargetKeyPropertyNames().contains(attribute.getName());
     }
 
     /**
@@ -441,9 +498,9 @@ final class PropertyPath {
      * A single attribute of a resolved path, and how it is navigated.
      *
      * @param attribute The attribute to navigate
-     * @param joined    {@code true} to join it, {@code false} to read it as a plain path
+     * @param join      How to join it, or {@code null} to read it as a plain path
      */
-    private record Step(Attribute<?, ?> attribute, boolean joined) {
+    private record Step(Attribute<?, ?> attribute, @Nullable JoinType join) {
 
         /**
          * Navigates this attribute from the given path.
@@ -455,7 +512,7 @@ final class PropertyPath {
          * @return The corresponding path
          */
         private Path<?> navigate(Path<?> parent) {
-            return joined ? ((From<?, ?>) parent).join(attribute.getName()) : parent.get(attribute.getName());
+            return join == null ? parent.get(attribute.getName()) : ((From<?, ?>) parent).join(attribute.getName(), join);
         }
 
     }

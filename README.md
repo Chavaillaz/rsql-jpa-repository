@@ -147,7 +147,10 @@ instead, as `roaster.coffees.name==Geisha` does.
 - **`=in=` and `=out=`** compare a property to a list of exact values, no pattern involved, such as
   `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything.
 - **`=null=` and `=notnull=`** take no argument and match the entities having no such value, or one, as `==null`
-  and `!=null` do.
+  and `!=null` do. What is behind an association the entity does not have is no value either, so that
+  `roaster.name==null` matches the entities having no roaster, along with those whose roaster has no name. Behind a
+  collection, the value is the one of an element: `notes.flavour==null` matches the entities having a note without
+  flavour, not those having no note.
 
 Conditions are combined with `;` (and), `,` (or) and parentheses, as the RSQL specification describes.
 
@@ -283,9 +286,10 @@ builder, the query the predicate belongs to, the path of the compared property, 
 consumer sent them and the values they are read as. The property is navigated and the arguments are read on demand,
 so that an operator comparing something else, such as the size of the collection its `parent()` and `attribute()`
 name, is free to do so. Once it reaches through an association or a collection, a comparison of your own operator is
-evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. Building a
-`like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold, and `unsupported()` refuses a
-comparison as the bad request it is.
+evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. What is behind
+an association the entity does not have is null there too, which an operator of yours building an `is null` or negating
+a subquery matches. Building a `like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold, and
+`unsupported()` refuses a comparison as the bad request it is.
 
 The parser of the dialect accepts exactly its operators, so that one it does not know is refused while the query is
 parsed. Registering an argument type leaves the reading of every other one untouched, along with the checks applying
