@@ -101,8 +101,8 @@ public class RsqlQueries<E> {
      * @param dialect  The dialect the operators of the query are translated with
      * @return The corresponding criteria
      * @throws IllegalArgumentException if the query uses an operator the dialect does not hold, names more
-     *                                  attributes than it allows, or refers to a property that is neither
-     *                                  searchable nor one the entities can be filtered on
+     *                                  attributes than it allows, holds more than 2,000 arguments, or refers to a
+     *                                  property that is neither searchable nor one the entities can be filtered on
      * @see RsqlFilter#of(Node, Class, jakarta.persistence.metamodel.Metamodel, RsqlDialect, java.util.function.UnaryOperator)
      */
     public Criteria<E> toCriteria(RepositoryContext<E> context, Node rsqlNode, RsqlDialect dialect) {
