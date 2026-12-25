@@ -148,7 +148,8 @@ public final class RsqlComparison {
 
     /**
      * Gets the Java type of the compared values, the element type when a collection is compared, as the metamodel
-     * reports it, a primitive being reported as its wrapper so that a value read for it fits.
+     * reports it, or as the entity sets it for an attribute a generic superclass declares, a primitive being reported as
+     * its wrapper so that a value read for it fits.
      *
      * @return The Java type of the compared values
      */
@@ -319,7 +320,8 @@ public final class RsqlComparison {
      */
     @SuppressWarnings("unchecked")
     private @Nullable BasicValueConverter<Object, ?> converter() {
-        return path() instanceof SqmPath<?> compared && compared.getNodeType() instanceof ConvertedBasicType<?> converted
+        // The node type of an attribute a generic superclass declares is the erasure of its type parameter
+        return path() instanceof SqmPath<?> compared && compared.getResolvedModel().getPathType() instanceof ConvertedBasicType<?> converted
                 ? (BasicValueConverter<Object, ?>) converted.getValueConverter()
                 : null;
     }

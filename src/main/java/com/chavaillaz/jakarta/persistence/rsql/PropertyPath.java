@@ -11,9 +11,13 @@ import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
+import jakarta.persistence.metamodel.CollectionAttribute;
+import jakarta.persistence.metamodel.ListAttribute;
 import jakarta.persistence.metamodel.ManagedType;
+import jakarta.persistence.metamodel.MapAttribute;
 import jakarta.persistence.metamodel.Metamodel;
 import jakarta.persistence.metamodel.PluralAttribute;
+import jakarta.persistence.metamodel.SetAttribute;
 import jakarta.persistence.metamodel.SingularAttribute;
 import jakarta.persistence.metamodel.Type;
 import java.util.ArrayList;
@@ -30,6 +34,7 @@ import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
 import org.hibernate.metamodel.mapping.ForeignKeyDescriptor;
 import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.PluralAttributeMapping;
+import org.hibernate.metamodel.model.domain.ManagedDomainType;
 import org.hibernate.metamodel.model.domain.spi.JpaMetamodelImplementor;
 import org.hibernate.sql.ast.SqlAstJoinType;
 import org.jspecify.annotations.Nullable;
@@ -142,7 +147,9 @@ final class PropertyPath {
     }
 
     /**
-     * Gets the attribute of the given name, as the illegal argument an unknown one is.
+     * Gets the attribute of the given name, as the illegal argument an unknown one is. One a generic superclass or
+     * embeddable declares is given with the type its owner sets for it, which Hibernate keeps apart, the metamodel of
+     * JPA reporting the erasure of its type parameter, such as {@link Object}.
      *
      * @param owner     The type the attribute is looked up on
      * @param name      The name of the attribute
@@ -151,6 +158,10 @@ final class PropertyPath {
      * @throws IllegalArgumentException if the type has no such attribute
      */
     private static Attribute<?, ?> attributeOf(ManagedType<?> owner, String name, String selector) {
+        Attribute<?, ?> concrete = owner instanceof ManagedDomainType<?> type ? type.findConcreteGenericAttribute(name) : null;
+        if (concrete != null) {
+            return concrete;
+        }
         try {
             return owner.getAttribute(name);
         } catch (IllegalArgumentException e) {
@@ -407,8 +418,8 @@ final class PropertyPath {
         From<?, ?> from = root;
         for (int position = 0; position < associations(); position++) {
             From<?, ?> parent = from;
-            String name = steps.get(position).attribute().getName();
-            from = joins.computeIfAbsent(steps.subList(0, position + 1), path -> parent.join(name, LEFT));
+            Step step = steps.get(position);
+            from = joins.computeIfAbsent(steps.subList(0, position + 1), path -> step.joined(parent, LEFT));
         }
         return from;
     }
@@ -553,12 +564,31 @@ final class PropertyPath {
             if (join == null) {
                 return parent.get(attribute.getName());
             }
-            Join<?, ?> joined = ((From<?, ?>) parent).join(attribute.getName(), join);
+            Join<?, ?> joined = joined((From<?, ?>) parent, join);
             if (join == LEFT && attribute.isCollection()) {
                 // Lets the database stop at the first element, which would otherwise read them all in search of a null one
                 joined.on(joined.isNotNull());
             }
             return joined;
+        }
+
+        /**
+         * Joins this attribute as it was resolved rather than by its name, which Hibernate looks up on the erasure of the
+         * type parameter behind an association a generic superclass declares.
+         *
+         * @param from The root or join to join it from
+         * @param type How to join it
+         * @return The corresponding join
+         */
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private Join<?, ?> joined(From from, JoinType type) {
+            return switch (attribute) {
+                case ListAttribute list -> from.join(list, type);
+                case SetAttribute set -> from.join(set, type);
+                case MapAttribute map -> from.join(map, type);
+                case CollectionAttribute collection -> from.join(collection, type);
+                default -> from.join((SingularAttribute) attribute, type);
+            };
         }
 
     }

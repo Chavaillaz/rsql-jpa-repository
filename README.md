@@ -161,7 +161,8 @@ Conditions are combined with `;` (and), `,` (or) and parentheses, as the RSQL sp
 
 ### Arguments
 
-An argument is read as the very type of the property it is compared to, as the metamodel reports it:
+An argument is read as the very type of the property it is compared to, the one the entity sets for it when a generic
+superclass declares it, as an identifier often is:
 
 - **A string**, a boolean spelled `true` or `false` whatever its case, a single character, a `byte`, a `short`, an
   `int`, a `long`, a `float`, a `double`, a `BigInteger` or a `BigDecimal`.
