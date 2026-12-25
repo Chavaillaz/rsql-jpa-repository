@@ -1,49 +1,92 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static jakarta.persistence.ConstraintMode.NO_CONSTRAINT;
+import static jakarta.persistence.EnumType.STRING;
 import static jakarta.persistence.FetchType.LAZY;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
+import jakarta.persistence.AttributeConverter;
+import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
+import jakarta.persistence.Converter;
 import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
+import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.ForeignKey;
 import jakarta.persistence.Id;
 import jakarta.persistence.Inheritance;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.Lob;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.MappedSuperclass;
+import jakarta.persistence.MapsId;
 import jakarta.persistence.OneToMany;
+import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import jakarta.persistence.metamodel.Metamodel;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
+import cz.jirutka.rsql.parser.ast.Arity;
+import cz.jirutka.rsql.parser.ast.ComparisonOperator;
+import org.apache.commons.lang3.StringUtils;
+import org.hibernate.annotations.Nationalized;
 import org.hibernate.annotations.SoftDelete;
+import org.hibernate.annotations.processing.Exclude;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 
 /**
  * Filters entities mapped in ways the coffees are not, which Hibernate translates differently: some of their rows are
- * softly deleted, or missing where the database does not enforce a foreign key, and they have subtypes.
+ * softly deleted, or missing where the database does not enforce a foreign key, they have subtypes, and they share
+ * generic superclasses and embeddables.
  */
 @DisplayName("RsqlFilter on other mappings")
 class RsqlFilterMappingTest extends HibernateTest {
 
+    /**
+     * A dialect holding an operator of an application, which matches what has no value as some of the default ones do.
+     */
+    private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT.withOperator(new ComparisonOperator("=missing=", Arity.nary(0)),
+            comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
+
     @BeforeAll
     static void setupAll() {
-        setupSessionFactory(Barrel.class, Crate.class, Importer.class, Inspection.class);
+        setupSessionFactory(Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class);
     }
 
     private static Crate crate(long id) {
         return crate(new Crate(), id);
+    }
+
+    private static Crate crate(long id, String seal, String code) {
+        Crate crate = crate(id);
+        crate.seal = seal;
+        crate.code = code;
+        return crate;
     }
 
     private static Crate crate(Crate crate, long id) {
@@ -57,6 +100,12 @@ class RsqlFilterMappingTest extends HibernateTest {
         return crate;
     }
 
+    private static Crate crate(long id, Weight weight) {
+        Crate crate = crate(id);
+        crate.weight = weight;
+        return crate;
+    }
+
     private static Importer importer(long id, String name) {
         Importer importer = new Importer();
         importer.id = id;
@@ -64,12 +113,56 @@ class RsqlFilterMappingTest extends HibernateTest {
         return importer;
     }
 
+    /**
+     * Persists a crate for each of the given names, from an importer having it.
+     */
+    private void persistCratesOf(String... names) {
+        for (int index = 0; index < names.length; index++) {
+            Importer importer = importer(index + 1L, names[index]);
+            persist(importer, crate(index + 1L, importer));
+        }
+    }
+
     private static Inspection inspection(long id, Crate crate, @Nullable String grade) {
         Inspection inspection = new Inspection();
         inspection.id = id;
         inspection.crate = crate;
         inspection.grade = grade;
+        inspection.certificate = "C" + id;
         return inspection;
+    }
+
+    private static Check check(@Nullable String grade) {
+        Check check = new Check();
+        check.port = "Genoa";
+        check.grade = grade;
+        return check;
+    }
+
+    private static Declaration declaration(Crate crate) {
+        Declaration declaration = new Declaration();
+        declaration.crate = crate;
+        return declaration;
+    }
+
+    private static Crate crate(long id, Region region) {
+        Crate crate = crate(id);
+        crate.region = region;
+        return crate;
+    }
+
+    private static Region region(long id, @Nullable Region parent) {
+        Region region = new Region();
+        region.id = id;
+        region.parent = parent;
+        return region;
+    }
+
+    private static <T> Range<T> range(T first, T last) {
+        Range<T> range = new Range<>();
+        range.first = first;
+        range.last = last;
+        return range;
     }
 
     /**
@@ -83,7 +176,7 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     private List<Long> ids(String rsql, boolean joined) {
         return inTransaction(entityManager -> {
-            RsqlFilter<Crate> filter = RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), Crate.class, entityManager.getMetamodel());
+            RsqlFilter<Crate> filter = RsqlFilter.of(DIALECT.parse(rsql), Crate.class, entityManager.getMetamodel(), DIALECT, UnaryOperator.identity());
             CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
             CriteriaQuery<Crate> query = criteriaBuilder.createQuery(Crate.class);
             Root<Crate> root = query.from(Crate.class);
@@ -95,24 +188,56 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     /**
      * Hibernate left joins a softly deleted collection, which it does not support in a subquery starting from an entity
-     * of the query.
+     * of the query, and which gives a crate having no element a null to compare. The key in a join table tells nothing
+     * then, outliving a deleted element.
      */
-    @Test
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"inspections.grade", "sharedInspections.grade", "certifiedInspections.grade", "checks.grade", "batch.inspections.grade", "inspections.crate.importer.name"})
     @DisplayName("means the same behind a softly deleted collection, whatever the comparison is combined with")
-    void filtersOnASoftlyDeletedCollection() {
-        Crate uninspected = crate(1);
-        Crate ungraded = crate(2);
-        Crate graded = crate(3);
-        Crate forgotten = crate(4);
-        persist(uninspected, ungraded, graded, forgotten, inspection(1, ungraded, null), inspection(2, graded, "A"), inspection(3, forgotten, "A"));
-        runInTransaction(entityManager -> entityManager.remove(entityManager.find(Inspection.class, 3L)));
+    void filtersOnASoftlyDeletedCollection(String property) {
+        Importer importer = importer(1, "A");
+        Inspection ungraded = inspection(1, crate(2), null);
+        Inspection graded = inspection(2, crate(3, importer), "A");
+        Inspection removed = inspection(3, crate(4, importer), "A");
+        for (Inspection inspection : List.of(ungraded, graded, removed)) {
+            inspection.crate.sharedInspections.add(inspection);
+            inspection.crate.certifiedInspections.add(inspection);
+            inspection.crate.checks.add(check(inspection.grade));
+            inspection.crate.batch.add(inspection.crate);
+        }
+        persist(importer, crate(1), ungraded.crate, graded.crate, removed.crate, ungraded, graded, removed);
+        runInTransaction(entityManager -> {
+            entityManager.find(Crate.class, 4L).checks.clear();
+            entityManager.remove(entityManager.find(Inspection.class, 3L));
+        });
 
-        assertThat(ids("inspections.grade==A")).as("the inspection of the last crate was removed").containsExactly(3L);
+        assertThat(ids(property + "==A")).as("the element of the last crate was removed").containsExactly(3L);
+        assertThat(ids(property + "==null")).as("the first crate has no element, and the last one no more").containsExactly(2L);
+        assertThat(ids(property + "==null,id==0")).as("next to another alternative").containsExactly(2L);
+        assertThat(ids("%1$s==null;%1$s==null".formatted(property))).as("next to another condition").containsExactly(2L);
+        assertThat(ids(property + "=in=(A,null)")).containsExactly(2L, 3L);
+        assertThat(ids(property + "=out=()")).containsExactly(2L, 3L);
+        assertThat(ids(property + "=missing=")).as("with an operator of an application").containsExactly(2L);
+    }
 
-        List<Long> alone = ids("inspections.grade==null");
-        assertThat(alone).contains(2L).doesNotContain(3L);
-        assertThat(ids("inspections.grade==null,id==0")).as("next to another alternative").isEqualTo(alone);
-        assertThat(ids("inspections.grade==null;inspections.grade==null")).as("next to another condition").isEqualTo(alone);
+    @Test
+    @DisplayName("does not find a softly deleted element by its key, which a join table still holds")
+    void comparesTheKeyOfASoftlyDeletedElement() {
+        Inspection kept = inspection(1, crate(1), "A");
+        Inspection removed = inspection(2, crate(2), "A");
+        for (Inspection inspection : List.of(kept, removed)) {
+            inspection.crate.sharedInspections.add(inspection);
+            inspection.crate.certifiedInspections.add(inspection);
+        }
+        persist(kept.crate, removed.crate, kept, removed);
+        runInTransaction(entityManager -> entityManager.remove(entityManager.find(Inspection.class, 2L)));
+
+        assertThat(ids("sharedInspections.id==1")).containsExactly(1L);
+        assertThat(ids("sharedInspections.id==2")).isEmpty();
+        assertThat(ids("sharedInspections.id!=1")).isEmpty();
+        assertThat(ids("sharedInspections.id!=null")).containsExactly(1L);
+        assertThat(ids("certifiedInspections.certificate==C2")).as("held by another column than the identifier").isEmpty();
+        assertThat(ids("certifiedInspections.certificate!=null")).containsExactly(1L);
     }
 
     /**
@@ -129,6 +254,149 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         assertThat(ids("importer==null,importer.name==Java")).containsExactly(1L, 2L);
         assertThat(ids("importer!=null,importer.name==Java")).containsExactly(2L, 3L);
+        assertThat(ids("importer.name==null")).as("what a missing importer had being read as null").containsExactly(1L, 3L);
+    }
+
+    /**
+     * Hibernate reads the row of such an association rather than its foreign key, and left joins it only where it fetches
+     * it as well: a count, or another alternative, would lose the crates having none.
+     */
+    @Test
+    @DisplayName("compares an association whose row was softly deleted as one that is not set")
+    void comparesASoftlyDeletedAssociation() {
+        Crate uninspected = crate(1);
+        Crate graded = crate(2);
+        Crate forgotten = crate(3);
+        graded.lastInspection = inspection(1, graded, "A");
+        forgotten.lastInspection = inspection(2, forgotten, "A");
+        persist(uninspected, graded, forgotten, graded.lastInspection, forgotten.lastInspection);
+        runInTransaction(entityManager -> entityManager.remove(entityManager.find(Inspection.class, 2L)));
+
+        assertThat(ids("lastInspection==null")).containsExactly(1L, 3L);
+        assertThat(count("lastInspection==null")).isEqualTo(2);
+        assertThat(count("lastInspection!=null,id==1")).isEqualTo(2);
+        assertThat(count("lastInspection.grade==null")).as("what is behind it being null as well").isEqualTo(2);
+    }
+
+    /**
+     * Hibernate inner joins such an association, where it left joins any other its other side maps.
+     */
+    @Test
+    @DisplayName("compares an association mapped by an entity sharing the identifier as any other")
+    void comparesAnAssociationSharingTheIdentifier() {
+        Crate declared = crate(1);
+        persist(declared, crate(2), declaration(declared));
+
+        assertThat(ids("declaration==null")).containsExactly(2L);
+        assertThat(ids("declaration!=null")).containsExactly(1L);
+        assertThat(ids("declaration!=null,id==2")).as("next to another alternative").containsExactly(1L, 2L);
+    }
+
+    /**
+     * Counts the crates matching the given query, as many whichever metamodel the filter was resolved with.
+     */
+    private long count(String rsql) {
+        long count = count(rsql, EntityManager::getMetamodel);
+        assertThat(count(rsql, entityManager -> entityManager.getEntityManagerFactory().getMetamodel())).as("the crates found with the metamodel of the factory").isEqualTo(count);
+        return count;
+    }
+
+    private long count(String rsql, Function<EntityManager, Metamodel> metamodel) {
+        return inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaQuery<Long> query = criteriaBuilder.createQuery(Long.class);
+            Root<Crate> root = query.from(Crate.class);
+            query.select(criteriaBuilder.count(root))
+                    .where(RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), Crate.class, metamodel.apply(entityManager)).toJoinedPredicate(criteriaBuilder, query, root));
+            return entityManager.createQuery(query).getSingleResult();
+        });
+    }
+
+    @Test
+    @DisplayName("asks with a null whether a map is empty, as one behind an association that is not set is")
+    void comparesAMapToNull() {
+        Importer limited = importer(1, "Java");
+        limited.quotas.put("Arabica", 10);
+        Importer unlimited = importer(2, "Mocha");
+        Crate limitless = crate(1);
+        Crate inspected = crate(2, limited);
+        persist(limited, unlimited, limitless, inspected, crate(3, unlimited), inspection(1, limitless, null), inspection(2, inspected, null));
+
+        assertThat(ids("importer.quotas==null")).containsExactly(1L, 3L);
+        assertThat(ids("importer.quotas!=null")).containsExactly(2L);
+        assertThat(ids("inspections.crate.importer.quotas==null")).as("behind a collection an element of which has to exist").containsExactly(1L);
+    }
+
+    /**
+     * Java lowers the sigma ending a word, and a dotted capital I, otherwise than most databases do.
+     */
+    @Test
+    @DisplayName("matches a string whatever its case, with the letters a database lowers its own way")
+    void matchesWhateverTheCase() {
+        persistCratesOf("ΚΑΦΕΣ", "Καφές", "İstanbul");
+
+        assertThat(ids("importer.name==ΚΑΦΕΣ")).as("the very text it holds").containsExactly(1L);
+        assertThat(ids("importer.name!=ΚΑΦΕΣ")).containsExactly(2L, 3L);
+        assertThat(ids("importer.name==ΚΑΦΈΣ")).as("the sigma the database lowers as within a word").containsExactly(2L);
+        assertThat(ids("importer.name==İstan*")).containsExactly(3L);
+    }
+
+    @Test
+    @DisplayName("compares exactly a string an attribute converter stores as another text, refusing a pattern on it")
+    void comparesAStringStoredAsAnother() {
+        persist(crate(1, "a_1", "ab12"), crate(2, "ab1", "ab13"), crate(3));
+
+        assertThat(ids("seal==a_1")).containsExactly(1L);
+        assertThat(ids("seal!=a_1")).containsExactly(2L);
+        assertThat(ids("seal==*")).as("what any text matches, whatever it is stored as").containsExactly(1L, 2L);
+        assertThatIllegalArgumentException().isThrownBy(() -> ids("seal==ab*")).withMessage("Cannot filter on property seal with ==");
+        assertThat(ids("code==ab12")).containsExactly(1L);
+        assertThat(ids("code==ab*")).as("a text stored in another case and padded still matches a pattern").containsExactly(1L, 2L);
+    }
+
+    @Test
+    @DisplayName("refuses to compare a large object an attribute converter fills to anything but null, as any other")
+    void refusesALargeObjectStoredAsAnother() {
+        Crate crate = crate(1);
+        crate.manifest = "Geisha";
+        persist(crate, crate(2));
+
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> ids("manifest==Geisha"))
+                .withMessage("Cannot filter on property manifest with ==");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> ids("manifest!=Geisha"))
+                .withMessage("Cannot filter on property manifest with !=");
+        assertThat(ids("manifest==null")).containsExactly(2L);
+    }
+
+    /**
+     * The metamodel of JPA reports such an attribute as an {@link Object}, which no argument is read as.
+     */
+    @Test
+    @DisplayName("reads an attribute declared by a type parameter as the type the entity sets for it, at any depth")
+    void filtersOnGenericAttributes() {
+        Region ethiopia = region(1, null);
+        Region sidamo = region(2, ethiopia);
+        Region yirgacheffe = region(3, sidamo);
+        ethiopia.neighbours.add(sidamo);
+        sidamo.neighbours.add(yirgacheffe);
+        sidamo.code = "SI";
+        yirgacheffe.harvest = range(LocalDate.of(2024, 10, 1), LocalDate.of(2024, 12, 31));
+        Crate sealed = crate(1, ethiopia);
+        sealed.seals = range("a_1", "a_9");
+        persist(ethiopia, sidamo, yirgacheffe, sealed, crate(2, sidamo), crate(3, yirgacheffe));
+
+        assertThat(ids("region.id==1")).containsExactly(1L);
+        assertThat(ids("region.id=gt=1")).containsExactly(2L, 3L);
+        assertThat(ids("region.parent.parent.id==1")).as("behind an association declared by one as well").containsExactly(3L);
+        assertThat(ids("region.neighbours.neighbours.id=in=(3)")).as("or a collection").containsExactly(1L);
+        assertThatIllegalArgumentException().isThrownBy(() -> ids("region.id==one"))
+                .withMessage("Cannot filter on property region.id with argument 'one', not a valid Long");
+
+        assertThat(ids("region.code==SI")).as("which a converter stores as another text").containsExactly(2L);
+        assertThat(ids("region.harvest.first=ge=2024-10-01")).as("of an embeddable").containsExactly(3L);
+        assertThat(ids("seals.first==a*")).as("of the same embeddable with another type").containsExactly(1L);
     }
 
     /**
@@ -171,6 +439,26 @@ class RsqlFilterMappingTest extends HibernateTest {
         return RsqlFilter.of(RsqlDialect.DEFAULT.parse("labels==Fragile"), Barrel.class, entityManager.getMetamodel());
     }
 
+    /**
+     * The column holds the names of the constants, the last of which comes first in the alphabetical order.
+     */
+    @Test
+    @DisplayName("orders the constants of an enumeration as they are declared, whatever the column holds")
+    void ordersAnEnumeration() {
+        persist(crate(1, Weight.LIGHT), crate(2, Weight.MEDIUM), crate(3, Weight.HEAVY), crate(4));
+
+        assertThat(ids("weight=gt=LIGHT")).containsExactly(2L, 3L);
+        assertThat(ids("weight=ge=MEDIUM")).containsExactly(2L, 3L);
+        assertThat(ids("weight=lt=MEDIUM")).containsExactly(1L);
+        assertThat(ids("weight=le=MEDIUM")).containsExactly(1L, 2L);
+        assertThat(ids("weight=gt=HEAVY")).as("nothing comes after the last constant").isEmpty();
+        assertThat(ids("weight=ge=null")).as("nor is ordered against a null").isEmpty();
+    }
+
+    enum Weight {
+        LIGHT, MEDIUM, HEAVY
+    }
+
     @Entity(name = "Crate")
     @Table(name = "crate")
     @Inheritance(strategy = JOINED)
@@ -178,6 +466,9 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         @Id
         private Long id;
+
+        @Enumerated(STRING)
+        private @Nullable Weight weight;
 
         @ElementCollection
         private List<String> labels = new ArrayList<>();
@@ -188,6 +479,42 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         @OneToMany(mappedBy = "crate")
         private List<Inspection> inspections = new ArrayList<>();
+
+        @ManyToMany
+        private List<Inspection> sharedInspections = new ArrayList<>();
+
+        @ManyToMany
+        @JoinTable(name = "crate_certificate", inverseJoinColumns = @JoinColumn(referencedColumnName = "certificate"))
+        private List<Inspection> certifiedInspections = new ArrayList<>();
+
+        @SoftDelete
+        @ElementCollection
+        private List<Check> checks = new ArrayList<>();
+
+        @ManyToMany
+        private List<Crate> batch = new ArrayList<>();
+
+        @ManyToOne
+        private @Nullable Inspection lastInspection;
+
+        @OneToOne(mappedBy = "crate")
+        private @Nullable Declaration declaration;
+
+        @Convert(converter = ReversingConverter.class)
+        private @Nullable String seal;
+
+        @Convert(converter = PaddingConverter.class)
+        private @Nullable String code;
+
+        @Lob
+        @Convert(converter = ReversingConverter.class)
+        private @Nullable String manifest;
+
+        @ManyToOne(fetch = LAZY)
+        private @Nullable Region region;
+
+        @Embedded
+        private @Nullable Range<String> seals;
 
     }
 
@@ -204,7 +531,11 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Id
         private Long id;
 
+        @Nationalized
         private String name;
+
+        @ElementCollection
+        private Map<String, Integer> quotas = new HashMap<>();
 
     }
 
@@ -218,8 +549,106 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         private @Nullable String grade;
 
+        @Column(unique = true)
+        private String certificate;
+
         @ManyToOne(fetch = LAZY)
         private Crate crate;
+
+    }
+
+    @Embeddable
+    static class Check {
+
+        private String port;
+
+        private @Nullable String grade;
+
+    }
+
+    @Entity(name = "Declaration")
+    @Table(name = "declaration")
+    static class Declaration {
+
+        @Id
+        private Long id;
+
+        @MapsId
+        @OneToOne(fetch = LAZY)
+        @JoinColumn(name = "id")
+        private Crate crate;
+
+    }
+
+    /**
+     * What lies within another one of its kind and next to others, such as a region. A static metamodel of it and of what
+     * extends it would hold raw types, which the compiler warns about.
+     */
+    @Exclude
+    @MappedSuperclass
+    static class Nested<I, C, T> {
+
+        @Id
+        protected I id;
+
+        protected @Nullable C code;
+
+        @ManyToOne(fetch = LAZY)
+        protected @Nullable T parent;
+
+        @ManyToMany
+        protected List<T> neighbours = new ArrayList<>();
+
+    }
+
+    @Exclude
+    @Entity(name = "Region")
+    @Table(name = "region")
+    @Convert(attributeName = "code", converter = ReversingConverter.class)
+    static class Region extends Nested<Long, String, Region> {
+
+        @Embedded
+        private @Nullable Range<LocalDate> harvest;
+
+    }
+
+    @Exclude
+    @Embeddable
+    static class Range<T> {
+
+        private T first;
+
+        private T last;
+
+    }
+
+    @Converter
+    static class ReversingConverter implements AttributeConverter<String, String> {
+
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable String attribute) {
+            return attribute == null ? null : "#" + StringUtils.reverse(attribute);
+        }
+
+        @Override
+        public @Nullable String convertToEntityAttribute(@Nullable String column) {
+            return column == null ? null : StringUtils.reverse(column.substring(1));
+        }
+
+    }
+
+    @Converter
+    static class PaddingConverter implements AttributeConverter<String, String> {
+
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable String attribute) {
+            return StringUtils.rightPad(StringUtils.upperCase(attribute, Locale.ROOT), 8);
+        }
+
+        @Override
+        public @Nullable String convertToEntityAttribute(@Nullable String column) {
+            return StringUtils.trim(column);
+        }
 
     }
 

@@ -56,7 +56,6 @@ import com.chavaillaz.jakarta.persistence.repository.Pageable;
 import com.chavaillaz.jakarta.persistence.repository.PaginationResult;
 import com.chavaillaz.jakarta.persistence.repository.RepositoryContext;
 import com.chavaillaz.jakarta.persistence.repository.Sort;
-import com.chavaillaz.jakarta.persistence.repository.TestDatabase;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.Coffees;
 import com.chavaillaz.jakarta.persistence.repository.example.Roast;
@@ -246,17 +245,24 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     /**
-     * The associations are left joined where several comparisons reach through them, which reads the name and the
-     * country of a missing roaster as null.
+     * A comparison alone, several ones sharing a subquery and one of an operator of its own each reach through the
+     * association their own way.
      */
     @Test
-    @DisplayName("matches nothing behind an association the entity does not have, not even null, but another alternative")
-    void matchesNothingBehindAMissingAssociation() {
+    @DisplayName("reads what is behind an association the entity does not have as null")
+    void readsNullBehindAMissingAssociation() {
         persist(coffee("Xigera"));
 
-        assertThat(count("roaster.name==null,roaster.country=null=")).isZero();
-        assertThat(count("roaster.name=out=();roaster.country=out=(Panama)")).as("every coffee but Xigera").isEqualTo(7);
-        assertThat(names("roaster.name==null,roaster.country==Panama,name==Xigera")).containsExactly("Xigera");
+        assertThat(names("roaster.name==null")).containsExactly("Xigera");
+        assertThat(names("roaster.name==null;roaster.country=null=")).containsExactly("Xigera");
+        assertThat(names("roaster.name==Nobody,name==Xigera")).as("by another alternative").containsExactly("Xigera");
+        assertThat(count("roaster.name!=Nobody")).as("every coffee but Xigera, null being no other name").isEqualTo(7);
+        assertThat(count("roaster.name=out=();roaster.country=out=(Panama)")).as("nor another country").isEqualTo(7);
+
+        ComparisonOperator missing = new ComparisonOperator("=missing=", Arity.nary(0));
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withOperator(missing, comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
+        assertThat(countWith(dialect, "roaster.name=missing=")).isOne();
+        assertThat(countWith(dialect, "notes.flavour=missing=")).as("where a collection has to hold an element").isZero();
     }
 
     /**
@@ -321,6 +327,18 @@ class RsqlQueriesTest extends HibernateTest {
                 .isEqualTo(1);
     }
 
+    @Test
+    @DisplayName("asks with a null whether a collection of basic values is empty")
+    void comparesACollectionToNull() {
+        assertThat(names("certifications==null")).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA, KONA, YIRGACHEFFE);
+        assertThat(count("certifications=null=")).isEqualTo(5);
+        assertThat(count("certifications=out=()")).as("an empty exclusion matching everything").isEqualTo(7);
+        assertThat(names("certifications!=null")).containsExactly(HARRAR, SIDAMO);
+        assertThat(names("certifications=in=(Organic,null)")).as("or holds another one of a list").hasSize(6).doesNotContain(HARRAR);
+        assertThat(names("certifications==null,name==" + HARRAR)).as("next to another alternative").hasSize(6).doesNotContain(SIDAMO);
+        assertThat(names("notes.coffee.certifications==null;notes.flavour==Floral")).as("behind another collection").containsExactly(BOURBON_POINTU, YIRGACHEFFE);
+    }
+
     /**
      * The selector of a comparison is navigated attribute by attribute, each of them joined as its kind requires,
      * which a comparison reaching an association through another one or through a collection depends on.
@@ -355,6 +373,7 @@ class RsqlQueriesTest extends HibernateTest {
         persist(coffee("Xigera"));
 
         assertThat(names("roaster==null")).as("Xigera has no roaster").containsExactly("Xigera");
+        assertThat(names("roaster=in=(null)")).containsExactly("Xigera");
         assertThat(count("roaster!=null")).isEqualTo(7);
         assertThat(count("roaster=notnull=")).isEqualTo(7);
     }
@@ -364,6 +383,7 @@ class RsqlQueriesTest extends HibernateTest {
             "decafLabel=null=    : 8",
             "decafLabel=notnull= : 0",
             "notes.flavour=null= : 0",
+            "roaster.name=null=    : 1",
             "roaster.name=notnull= : 7",
     })
     @DisplayName("matches the entities having a property or not with the null operators")
@@ -391,8 +411,22 @@ class RsqlQueriesTest extends HibernateTest {
     void matchesWithAnEmptyList() {
         assertThat(count("origin=in=()")).isZero();
         assertThat(count("origin=out=()")).isEqualTo(7);
-        assertThat(count("origin=in=(" + ETHIOPIA + ",null)")).as("a null argument of a list matches nothing").isEqualTo(3);
         assertThat(count("strength==null")).as("a primitive attribute is never null").isZero();
+    }
+
+    @Test
+    @DisplayName("matches the entities having no value with a null in a list, and leaves them out with one in an exclusion")
+    void matchesWithANullInAList() {
+        CoffeeEntity washed = coffee("Wush Wush");
+        washed.setDecafLabel("Water");
+        CoffeeEntity steamed = coffee("Xigera");
+        steamed.setDecafLabel("Steam");
+        persist(washed, steamed);
+
+        assertThat(count("decafLabel=in=(Water,null)")).as("one having that label and the seven having none").isEqualTo(8);
+        assertThat(count("decafLabel=in=(null)")).isEqualTo(7);
+        assertThat(names("decafLabel=out=(Water,null)")).containsExactly("Xigera");
+        assertThat(names("decafLabel=out=(null)")).containsExactly("Wush Wush", "Xigera");
     }
 
     @Test
@@ -500,6 +534,27 @@ class RsqlQueriesTest extends HibernateTest {
                 .withMessage("Cannot filter on property description with !=");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"=in=(Floral)", "=out=(null,Floral)", "=gt=Floral", "=ge=Floral", "=lt=Floral", "=le=Floral", "=lt=null"})
+    @DisplayName("rejects comparing a large object to a value, as PostgreSQL knows it by its number and Oracle compares none")
+    void rejectsComparingALargeObject(String comparison) {
+        String operator = comparison.substring(0, comparison.lastIndexOf('=') + 1);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> count("description" + comparison))
+                .withMessage("Cannot filter on property description with " + operator);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"==null, 7", "=null=, 7", "=in=(null), 7", "!=null, 1", "=notnull=, 1", "=out=(null), 1"})
+    @DisplayName("compares a large object to nothing, whatever the operator asking for it")
+    void comparesALargeObjectToNothing(String comparison, long expected) {
+        CoffeeEntity described = coffee("Decaf");
+        described.setDescription("Floral");
+        persist(described);
+
+        assertThat(count("description" + comparison)).isEqualTo(expected);
+    }
+
     /**
      * A converter is free to refuse a value of the very type it converts, and Hibernate applies it while binding
      * the statement, where the exception it raises is no illegal argument at all.
@@ -583,9 +638,7 @@ class RsqlQueriesTest extends HibernateTest {
     @Test
     @DisplayName("matches a string pattern whatever the default locale, rather than lowering its I into one no database spells")
     void matchesAPatternWhateverTheDefaultLocale() {
-        // H2 runs in this very JVM and lowers a column in the default locale, where a database server lowers in
-        // its own, so that only a server ever agrees with the root locale the pattern is lowered in
-        assumeThat(TestDatabase.NAME).as("a database lowering in its own process").isNotEqualTo("h2");
+        // H2 runs in this very JVM and lowers in the default locale, where a database server lowers in its own
         persist(coffee("Istanbul Roast"));
 
         Locale defaultLocale = Locale.getDefault();
@@ -598,6 +651,16 @@ class RsqlQueriesTest extends HibernateTest {
         } finally {
             Locale.setDefault(defaultLocale);
         }
+    }
+
+    @Test
+    @DisplayName("matches a bracket as any other character, where SQL Server starts a set of them")
+    void matchesABracket() {
+        persist(coffee("Decaf [swiss]"), coffee("Decaf s"));
+
+        assertThat(names("name=='Decaf [swiss]'")).containsExactly("Decaf [swiss]");
+        assertThat(names("name=='decaf [*'")).containsExactly("Decaf [swiss]");
+        assertThat(names("name!='Decaf [swiss]'")).hasSize(8).doesNotContain("Decaf [swiss]");
     }
 
     @Test
@@ -712,6 +775,10 @@ class RsqlQueriesTest extends HibernateTest {
         assertThat(countWith(dialect, "name=like=G*")).as("a case sensitive pattern").isOne();
         assertThat(countWith(dialect, "name=like=g*")).isZero();
         assertThat(countWith(dialect, "name==g*")).as("where == keeps ignoring the case").isOne();
+
+        persist(coffee("Decaf [swiss]"));
+        assertThat(countWith(dialect, "name=like='*[swiss]'")).as("a bracket stands for itself").isOne();
+
         assertThatIllegalArgumentException()
                 .as("the wildcards of a pattern stay limited")
                 .isThrownBy(() -> countWith(dialect, "name=like=*a*b*c*d*e"))
@@ -843,6 +910,25 @@ class RsqlQueriesTest extends HibernateTest {
                 .isThrownBy(() -> withCriteria("(" + rsql + ");" + comparison, (context, criteria) -> criteria))
                 .withMessage("Cannot filter with an RSQL query naming %d attributes rather than 100 at most, "
                         + "one counting 4 times as much for each collection before it", (allowed + 1) * attributes);
+    }
+
+    /**
+     * Every argument is a parameter of the statement: SQL Server refuses a statement holding more than 2,100 of them, and
+     * Oracle takes seconds to bind 10,000.
+     */
+    @Test
+    @DisplayName("rejects a query holding more than 2,000 arguments, one ordering an enumeration counting for each of its constants")
+    void rejectsTooManyArguments() {
+        String rsql = "strength=in=(" + String.join(",", nCopies(993, "1")) + ")"
+                + ",notes.flavour=in=(" + String.join(",", nCopies(1_000, "Citrus")) + ")"
+                + ",roast==LIGHT,roast=gt=DARK,roast=le=DARK";
+
+        assertThat(count(rsql)).as("994 arguments, 1,000 through a collection and 3 constants for each ordering").isEqualTo(count("roast!=null"));
+        assertThatIllegalArgumentException()
+                .as("a further one, wherever it is nested")
+                .isThrownBy(() -> withCriteria("(" + rsql + ");strength==1", (context, criteria) -> criteria))
+                .withMessage("Cannot filter with an RSQL query holding 2001 arguments rather than 2000 at most, "
+                        + "one ordering an enumeration counting for each of its constants");
     }
 
     @Test

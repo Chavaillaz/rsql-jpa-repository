@@ -1,27 +1,47 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.MAX_QUOTED_LENGTH;
+import static jakarta.persistence.criteria.JoinType.INNER;
 import static jakarta.persistence.criteria.JoinType.LEFT;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
+import static org.apache.commons.lang3.reflect.TypeUtils.containsTypeVariables;
+import static org.apache.commons.lang3.reflect.TypeUtils.getTypeArguments;
+import static org.apache.commons.lang3.reflect.TypeUtils.unrollVariables;
 
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
+import jakarta.persistence.metamodel.CollectionAttribute;
+import jakarta.persistence.metamodel.ListAttribute;
 import jakarta.persistence.metamodel.ManagedType;
+import jakarta.persistence.metamodel.MapAttribute;
 import jakarta.persistence.metamodel.Metamodel;
 import jakarta.persistence.metamodel.PluralAttribute;
+import jakarta.persistence.metamodel.SetAttribute;
 import jakarta.persistence.metamodel.SingularAttribute;
-import jakarta.persistence.metamodel.Type;
+import java.lang.reflect.Field;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import org.hibernate.Version;
+import org.hibernate.metamodel.MappingMetamodel;
+import org.hibernate.metamodel.mapping.EntityAssociationMapping;
+import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
+import org.hibernate.metamodel.mapping.ForeignKeyDescriptor;
+import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.PluralAttributeMapping;
+import org.hibernate.metamodel.model.domain.ManagedDomainType;
 import org.hibernate.metamodel.model.domain.spi.JpaMetamodelImplementor;
 import org.hibernate.sql.ast.SqlAstJoinType;
 import org.jspecify.annotations.Nullable;
@@ -83,7 +103,7 @@ final class PropertyPath {
         this.plural = plural;
         this.managed = managed;
         this.nestable = nestable;
-        this.joins = steps.stream().anyMatch(Step::joined);
+        this.joins = steps.stream().anyMatch(step -> step.join() != null);
     }
 
     /**
@@ -129,11 +149,14 @@ final class PropertyPath {
         }
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
-        return new PropertyPath(selector, steps(attributes), javaTypeOf(compared), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
+        List<Step> steps = steps(attributes, compared.isAssociation() && isRowCompared(metamodel, entityType, attributes));
+        return new PropertyPath(selector, steps, javaTypeOf(entityType, attributes), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
     }
 
     /**
-     * Gets the attribute of the given name, as the illegal argument an unknown one is.
+     * Gets the attribute of the given name, as the illegal argument an unknown one is. One a generic superclass or
+     * embeddable declares is given with the type its owner sets for it, which Hibernate keeps apart, the metamodel of
+     * JPA reporting the erasure of its type parameter, such as {@link Object}.
      *
      * @param owner     The type the attribute is looked up on
      * @param name      The name of the attribute
@@ -142,6 +165,10 @@ final class PropertyPath {
      * @throws IllegalArgumentException if the type has no such attribute
      */
     private static Attribute<?, ?> attributeOf(ManagedType<?> owner, String name, String selector) {
+        Attribute<?, ?> concrete = owner instanceof ManagedDomainType<?> type ? type.findConcreteGenericAttribute(name) : null;
+        if (concrete != null) {
+            return concrete;
+        }
         try {
             return owner.getAttribute(name);
         } catch (IllegalArgumentException e) {
@@ -158,40 +185,79 @@ final class PropertyPath {
      * @return The corresponding managed type, or {@code null} when nothing can be navigated behind the attribute
      */
     private static @Nullable ManagedType<?> navigableType(Attribute<?, ?> attribute) {
-        Type<?> type = attribute instanceof PluralAttribute<?, ?, ?> plural
+        jakarta.persistence.metamodel.Type<?> type = attribute instanceof PluralAttribute<?, ?, ?> plural
                 ? plural.getElementType()
                 : ((SingularAttribute<?, ?>) attribute).getType();
         return type instanceof ManagedType<?> managed ? managed : null;
     }
 
     /**
-     * Gets the Java type of the compared values, which is the element type of a collection.
+     * Gets the Java type of the compared values, which is the element type of a collection. Hibernate before 7.3 reports
+     * a {@link java.util.Date} as the type of {@code java.sql} it binds it as, whose arguments are written otherwise.
      *
-     * @param attribute The compared attribute
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
      * @return The corresponding type
      */
-    private static Class<?> javaTypeOf(Attribute<?, ?> attribute) {
-        return attribute instanceof PluralAttribute<?, ?, ?> plural ? plural.getBindableJavaType() : attribute.getJavaType();
+    private static Class<?> javaTypeOf(Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
+        Class<?> type = compared instanceof PluralAttribute<?, ?, ?> plural ? plural.getBindableJavaType() : compared.getJavaType();
+        boolean date = java.util.Date.class.isAssignableFrom(type) && declaredTypeOf(entityType, attributes) == java.util.Date.class;
+        return date ? java.util.Date.class : type;
+    }
+
+    /**
+     * Gets the type the compared attribute is declared with, the one of its elements for a collection. A type parameter
+     * is replaced by what the entity sets for it, or the attribute leading to a generic embeddable.
+     *
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
+     * @return The corresponding type, or {@code null} when nothing tells it
+     */
+    private static @Nullable Type declaredTypeOf(Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        int last = attributes.size() - 1;
+        Attribute<?, ?> attribute = attributes.get(last);
+        Member member = attribute.getJavaMember();
+        Type declared = switch (member) {
+            case Field field -> field.getGenericType();
+            case Method getter -> getter.getGenericReturnType();
+            case null, default -> null;
+        };
+        if (attribute.isCollection() && declared instanceof ParameterizedType collection) {
+            Type[] arguments = collection.getActualTypeArguments();
+            declared = arguments[arguments.length - 1];
+        }
+        if (declared == null || !containsTypeVariables(declared)) {
+            return declared;
+        }
+        Type owner = last == 0 ? entityType : declaredTypeOf(entityType, attributes.subList(0, last));
+        return owner == null ? null : unrollVariables(getTypeArguments(owner, member.getDeclaringClass()), declared);
     }
 
     /**
      * Decides how each attribute of a path is navigated, walking it backwards since an embeddable only has to be
-     * joined when something behind it is.
+     * joined when something behind it is. An association is left joined, what is behind one that is not set being null,
+     * but not where the path goes through a collection behind it, an element of which has to exist: Hibernate supports no
+     * outer join there in a subquery starting from a join of another query.
      *
-     * @param attributes The attributes of the path, in order
+     * @param attributes  The attributes of the path, in order
+     * @param rowCompared {@code true} to join the compared association as well, {@code false} to read it as a plain path
      * @return The corresponding steps, in the same order
      */
-    private static List<Step> steps(List<Attribute<?, ?>> attributes) {
+    private static List<Step> steps(List<Attribute<?, ?>> attributes, boolean rowCompared) {
         Step[] steps = new Step[attributes.size()];
         boolean joinsBehind = false;
+        boolean collectionBehind = false;
         for (int index = attributes.size() - 1; index >= 0; index--) {
             Attribute<?, ?> attribute = attributes.get(index);
             boolean last = index == attributes.size() - 1;
             boolean joined = attribute instanceof PluralAttribute<?, ?, ?>
-                    || (attribute.isAssociation() && !last)
+                    || (attribute.isAssociation() && (!last || rowCompared))
                     || (isEmbedded(attribute) && joinsBehind);
-            steps[index] = new Step(attribute, joined);
+            JoinType join = attribute.isAssociation() && !attribute.isCollection() && !collectionBehind ? LEFT : INNER;
+            steps[index] = new Step(attribute, joined ? join : null);
             joinsBehind = joinsBehind || joined;
+            collectionBehind = collectionBehind || (attribute.isCollection() && !last);
         }
         return List.of(steps);
     }
@@ -208,14 +274,47 @@ final class PropertyPath {
      * @return {@code true} if the collections can be looked up that way, {@code false} otherwise
      */
     private static boolean isNestable(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        if (Version.getVersionString().startsWith("7.1.") || !(metamodel instanceof JpaMetamodelImplementor model)) {
-            return false;
-        }
-        return IntStream.range(0, attributes.size())
+        return !Version.getVersionString().startsWith("7.1.") && IntStream.range(0, attributes.size())
                 .filter(position -> attributes.get(position).isCollection())
-                .mapToObj(position -> attributes.subList(0, position + 1).stream().map(Attribute::getName).collect(joining(".")))
-                .allMatch(path -> model.getMappingMetamodel().getEntityDescriptor(entityType).findByPath(path) instanceof PluralAttributeMapping collection
-                        && collection.determineSqlJoinType(null, SqlAstJoinType.INNER, false) == SqlAstJoinType.INNER);
+                .mapToObj(position -> mappingOf(metamodel, entityType, attributes.subList(0, position + 1)))
+                .noneMatch(PropertyPath::isLeftJoined);
+    }
+
+    /**
+     * Tells whether Hibernate left joins a collection whatever it is asked, as it does a softly deleted one.
+     *
+     * @param collection The mapping of the collection
+     * @return {@code false} if the collection is joined as it is asked, {@code true} otherwise
+     */
+    private static boolean isLeftJoined(@Nullable ModelPart collection) {
+        return !(collection instanceof PluralAttributeMapping mapping)
+                || mapping.determineSqlJoinType(null, SqlAstJoinType.INNER, false) != SqlAstJoinType.INNER;
+    }
+
+    /**
+     * Tells whether Hibernate joins the row of the compared association rather than reading its foreign key, which may
+     * lead to a row softly deleted, hidden by a restriction or missing. It would inner join it, and drop the entities
+     * having none, so that the path left joins it instead. An association mapped by its other side has no foreign key to
+     * read, and is left joined by Hibernate itself, but not always where that side shares the identifier of this one.
+     *
+     * @param metamodel  The metamodel the attributes were looked up in
+     * @param entityType The type of the managed entity, which the path starts from
+     * @param attributes The attributes of the path, in order
+     * @return {@code true} if the row of the compared association has to be left joined, {@code false} otherwise
+     */
+    private static boolean isRowCompared(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        return mappingOf(metamodel, entityType, attributes) instanceof EntityAssociationMapping association
+                && !association.isFkOptimizationAllowed()
+                && (association.getSideNature() == ForeignKeyDescriptor.Nature.KEY
+                        || association.getTargetKeyPropertyNames().contains(EntityIdentifierMapping.ID_ROLE_NAME));
+    }
+
+    private static @Nullable ModelPart mappingOf(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        // The metamodel of an entity manager leads to the one its factory gives, which holds the mappings
+        Metamodel holder = metamodel instanceof JpaMetamodelImplementor model ? model.getMappingMetamodel() : metamodel;
+        return holder instanceof MappingMetamodel mappings
+                ? mappings.getEntityDescriptor(entityType).findByPath(attributes.stream().map(Attribute::getName).collect(joining(".")))
+                : null;
     }
 
     private static boolean isEmbedded(Attribute<?, ?> attribute) {
@@ -286,6 +385,40 @@ final class PropertyPath {
     }
 
     /**
+     * Tells whether a comparison has to require the element its property is read from. An entity having none is compared
+     * as well where Hibernate left joins the collection, by a {@code null}, or by the key of a deleted element where a
+     * join table still holds it.
+     *
+     * @param metamodel   The metamodel this path was resolved against
+     * @param entityType  The type of the managed entity, which this path starts from
+     * @param matchesNull {@code true} if the comparison may match a property having no value, {@code false} otherwise
+     * @return {@code true} if the comparison may match an entity having no element, {@code false} otherwise
+     */
+    boolean needsElement(Metamodel metamodel, Class<?> entityType, boolean matchesNull) {
+        OptionalInt last = collections().max();
+        if (last.isEmpty()) {
+            return false;
+        }
+        int behind = last.getAsInt() + 1;
+        List<Attribute<?, ?>> attributes = steps.stream().<Attribute<?, ?>>map(Step::attribute).toList();
+        ModelPart collection = mappingOf(metamodel, entityType, attributes.subList(0, behind));
+        return isLeftJoined(collection) && (matchesNull || isElementKey(collection, attributes.get(behind)));
+    }
+
+    /**
+     * Tells whether an attribute of the elements of a collection belongs to the key a join table holds them by.
+     *
+     * @param collection The mapping of the collection
+     * @param attribute  The attribute of the elements
+     * @return {@code true} if the attribute is read from the join table, {@code false} if it is read from the element
+     */
+    private static boolean isElementKey(@Nullable ModelPart collection, Attribute<?, ?> attribute) {
+        return collection instanceof PluralAttributeMapping mapping
+                && mapping.getElementDescriptor() instanceof EntityAssociationMapping element
+                && element.getTargetKeyPropertyNames().contains(attribute.getName());
+    }
+
+    /**
      * Counts the attributes this path names, one counting {@value #COLLECTION_FACTOR} times as much for each
      * collection before it. The elements of a compared collection count as an attribute behind it.
      *
@@ -325,8 +458,8 @@ final class PropertyPath {
         From<?, ?> from = root;
         for (int position = 0; position < associations(); position++) {
             From<?, ?> parent = from;
-            String name = steps.get(position).attribute().getName();
-            from = joins.computeIfAbsent(steps.subList(0, position + 1), path -> parent.join(name, LEFT));
+            Step step = steps.get(position);
+            from = joins.computeIfAbsent(steps.subList(0, position + 1), path -> step.joined(parent, LEFT));
         }
         return from;
     }
@@ -379,6 +512,19 @@ final class PropertyPath {
      */
     @Nullable PropertyPath behindCollection() {
         return nestable && collections().count() > 1 ? behind(collections().findFirst().orElseThrow() + 1) : null;
+    }
+
+    /**
+     * Gets this path for a comparison matching an empty collection as well: its elements are left joined, so that the
+     * compared value is {@code null} when there is none. Hibernate does not support that in a subquery starting from an
+     * entity or a join of the query it belongs to, unless the path goes through another collection first.
+     *
+     * @return The corresponding path to the elements of the same collection
+     */
+    PropertyPath orEmpty() {
+        List<Step> orEmpty = new ArrayList<>(steps);
+        orEmpty.set(steps.size() - 1, new Step(attribute(), LEFT));
+        return new PropertyPath(selector, orEmpty, javaType, plural, managed, nestable && collections().findAny().isPresent());
     }
 
     private PropertyPath behind(int position) {
@@ -441,9 +587,9 @@ final class PropertyPath {
      * A single attribute of a resolved path, and how it is navigated.
      *
      * @param attribute The attribute to navigate
-     * @param joined    {@code true} to join it, {@code false} to read it as a plain path
+     * @param join      How to join it, or {@code null} to read it as a plain path
      */
-    private record Step(Attribute<?, ?> attribute, boolean joined) {
+    private record Step(Attribute<?, ?> attribute, @Nullable JoinType join) {
 
         /**
          * Navigates this attribute from the given path.
@@ -455,7 +601,34 @@ final class PropertyPath {
          * @return The corresponding path
          */
         private Path<?> navigate(Path<?> parent) {
-            return joined ? ((From<?, ?>) parent).join(attribute.getName()) : parent.get(attribute.getName());
+            if (join == null) {
+                return parent.get(attribute.getName());
+            }
+            Join<?, ?> joined = joined((From<?, ?>) parent, join);
+            if (join == LEFT && attribute.isCollection()) {
+                // Lets the database stop at the first element, which would otherwise read them all in search of a null one
+                joined.on(joined.isNotNull());
+            }
+            return joined;
+        }
+
+        /**
+         * Joins this attribute as it was resolved rather than by its name, which Hibernate looks up on the erasure of the
+         * type parameter behind an association a generic superclass declares.
+         *
+         * @param from The root or join to join it from
+         * @param type How to join it
+         * @return The corresponding join
+         */
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private Join<?, ?> joined(From from, JoinType type) {
+            return switch (attribute) {
+                case ListAttribute list -> from.join(list, type);
+                case SetAttribute set -> from.join(set, type);
+                case MapAttribute map -> from.join(map, type);
+                case CollectionAttribute collection -> from.join(collection, type);
+                default -> from.join((SingularAttribute) attribute, type);
+            };
         }
 
     }

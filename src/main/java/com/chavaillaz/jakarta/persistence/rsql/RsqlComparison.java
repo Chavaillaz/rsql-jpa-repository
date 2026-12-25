@@ -1,5 +1,6 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
+import static java.time.temporal.ChronoField.NANO_OF_SECOND;
 import static org.apache.commons.lang3.ClassUtils.primitiveToWrapper;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
 import static org.apache.commons.lang3.StringUtils.stripEnd;
@@ -9,14 +10,26 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.temporal.Temporal;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
 import cz.jirutka.rsql.parser.ast.ComparisonNode;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
+import org.hibernate.dialect.AbstractTransactSQLDialect;
+import org.hibernate.dialect.CockroachDialect;
+import org.hibernate.dialect.Dialect;
+import org.hibernate.dialect.MySQLDialect;
+import org.hibernate.dialect.PostgreSQLDialect;
+import org.hibernate.dialect.SQLServerDialect;
+import org.hibernate.metamodel.mapping.JdbcMapping;
+import org.hibernate.query.sqm.NodeBuilder;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
 import org.hibernate.type.ConvertedBasicType;
+import org.hibernate.type.descriptor.converter.spi.BasicValueConverter;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -51,13 +64,20 @@ public final class RsqlComparison {
      * The wildcards of a {@code like} pattern, the {@code *} of the RSQL convention and the {@code %} of SQL,
      * which the databases treat alike.
      */
-    private static final String WILDCARDS = "*%";
+    static final String WILDCARDS = "*%";
 
     /**
      * The number of characters of an argument or a selector an error message quotes, enough to recognize a filter
      * without writing the quarter of a megabyte a consumer is free to send into the logs of the application.
      */
     static final int MAX_QUOTED_LENGTH = 100;
+
+    /**
+     * The databases whose driver rounds a date and time to the digits of a second they hold, any other one comparing every
+     * digit it is sent or cutting those it does not hold.
+     */
+    private static final List<Class<? extends Dialect>> ROUNDING = List.of(
+            CockroachDialect.class, MySQLDialect.class, PostgreSQLDialect.class, SQLServerDialect.class);
 
     private final ComparisonNode node;
 
@@ -145,7 +165,8 @@ public final class RsqlComparison {
 
     /**
      * Gets the Java type of the compared values, the element type when a collection is compared, as the metamodel
-     * reports it, a primitive being reported as its wrapper so that a value read for it fits.
+     * reports it, or as the entity sets it for an attribute a generic superclass declares, a primitive being reported as
+     * its wrapper so that a value read for it fits. A {@link java.util.Date} is one whatever type Hibernate binds it as.
      *
      * @return The Java type of the compared values
      */
@@ -159,7 +180,8 @@ public final class RsqlComparison {
      * <p>
      * An association or a collection the property is reached through is joined, and so is the compared property
      * itself when it is a collection, its elements being compared one by one within the correlated subquery of the
-     * comparison.
+     * comparison. An association is left joined, the property being null for an entity not having it: an {@code is null}
+     * or a negated subquery matches that entity, unless a collection behind the association has to hold an element.
      *
      * @param <T> The type of the compared values, inferred from the call site
      * @return The path of the compared property
@@ -169,8 +191,7 @@ public final class RsqlComparison {
     @SuppressWarnings("unchecked")
     public <T> Path<T> path() {
         if (property.plural() && property.managed()) {
-            // Only the attributes of such an element compare to an argument, as in notes.flavour, and an element
-            // reached through an inner join is never null, so that a comparison to null would match nothing
+            // Only the attributes of such an element compare to an argument, as in notes.flavour, even to null
             throw new IllegalArgumentException("Cannot filter on collection property " + selector());
         }
         if (path == null) {
@@ -180,7 +201,8 @@ public final class RsqlComparison {
     }
 
     /**
-     * Gets the path of the compared property as an ordered expression, for a comparison ordering it.
+     * Gets the path of the compared property as an ordered expression, for a comparison ordering it. The database
+     * orders what the column holds, which is not the order of the constants of an enumeration when it holds their names.
      *
      * @param <Y> The type of the compared values, inferred from the call site
      * @return The path of the compared property
@@ -195,6 +217,20 @@ public final class RsqlComparison {
             throw unsupported();
         }
         return (Path<Y>) ordered;
+    }
+
+    /**
+     * Refuses to compare the property to a value when its column holds a large object, such as the text of a {@code @Lob}
+     * string: PostgreSQL would compare the number of the object rather than its text, keeping another object for each
+     * argument, and Oracle would fail the statement.
+     *
+     * @throws IllegalArgumentException if the column of the compared property holds a large object
+     */
+    void requireNoLargeObject() {
+        JdbcMapping mapping = mapping();
+        if (mapping != null && mapping.getJdbcType().isLob()) {
+            throw unsupported();
+        }
     }
 
     /**
@@ -223,7 +259,8 @@ public final class RsqlComparison {
 
     /**
      * Reads the only argument of the comparison as the type of the compared property, for an operator taking one,
-     * which is every operator but those of an {@link cz.jirutka.rsql.parser.ast.Arity arity} of zero.
+     * which is every operator but those of an {@link cz.jirutka.rsql.parser.ast.Arity arity} of zero. A time is cut to
+     * the digits of a second it is bound with, so that the last nanosecond of a day is not rounded to midnight.
      *
      * @return The corresponding value, or {@code null} when the argument is the {@code null} literal
      * @throws IllegalArgumentException if the argument is no valid value of that type, or one the mapping of the
@@ -242,7 +279,7 @@ public final class RsqlComparison {
 
     /**
      * Reads every argument of the comparison as the type of the compared property, for an operator taking a list
-     * of them, such as {@code =in=}.
+     * of them, such as {@code =in=}, cutting a time as {@link #value()} does.
      *
      * @return The corresponding values, in order, a {@code null} standing for the {@code null} literal
      * @throws IllegalArgumentException if one of the arguments is no valid value of that type, or one the mapping
@@ -266,10 +303,58 @@ public final class RsqlComparison {
      */
     private @Nullable Object read(String argument) {
         Object value = parse(argument, type());
-        if (value != null) {
-            requireConvertible(argument, value);
+        if (value == null) {
+            return null;
+        }
+        requireConvertible(argument, value);
+        return cut(value);
+    }
+
+    /**
+     * Cuts a time to the digits of a second it is bound with, to which Hibernate or the driver of the database would round
+     * it: the last nanosecond of a day would become the midnight after it, or the one before it for a time of day.
+     *
+     * @param value The value to compare the property to
+     * @return The corresponding time, anything else being given back as it is
+     */
+    private Object cut(Object value) {
+        if (value instanceof Timestamp timestamp) {
+            return Timestamp.from(timestamp.toInstant().with(NANO_OF_SECOND, cut(timestamp.getNanos())));
+        }
+        if (value instanceof Temporal time && time.isSupported(NANO_OF_SECOND)) {
+            return time.with(NANO_OF_SECOND, cut(time.get(NANO_OF_SECOND)));
         }
         return value;
+    }
+
+    /**
+     * Cuts the fraction of a second to the digits the values of the compared property are bound with.
+     *
+     * @param nanoseconds The fraction, in nanoseconds
+     * @return The corresponding fraction
+     */
+    private int cut(int nanoseconds) {
+        int unit = (int) Math.pow(10, 9.0 - digits());
+        return nanoseconds - nanoseconds % unit;
+    }
+
+    /**
+     * Gets how many digits of a second the values of the compared property are bound with.
+     *
+     * @return The corresponding number of digits, nine when no digit is rounded
+     */
+    private int digits() {
+        JdbcMapping mapping = mapping();
+        if (mapping != null && !mapping.getJdbcType().isTemporal()) {
+            // An attribute converter stores the time as a text or a number, which holds every digit
+            return 9;
+        }
+        if (mapping != null && mapping.getJdbcType().getDdlTypeCode() == Types.TIME) {
+            // Bound as a java.sql.Time, which holds milliseconds
+            return 3;
+        }
+        Dialect database = database();
+        return database != null && ROUNDING.stream().anyMatch(type -> type.isInstance(database)) ? database.getDefaultTimestampPrecision() : 9;
     }
 
     /**
@@ -282,17 +367,51 @@ public final class RsqlComparison {
      * @param value    The value to convert
      * @throws IllegalArgumentException if the converter of the property refuses the value
      */
-    @SuppressWarnings({"rawtypes", "unchecked"})
     private void requireConvertible(String argument, Object value) {
-        if (!(path() instanceof SqmPath<?> path) || !(path.getNodeType() instanceof ConvertedBasicType converted)) {
+        BasicValueConverter<Object, ?> converter = converter();
+        if (converter == null) {
             return;
         }
         try {
-            converted.getValueConverter().toRelationalValue(value);
+            converter.toRelationalValue(value);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Cannot filter on property %s with argument '%s', which the property cannot hold"
                     .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH)), e);
         }
+    }
+
+    /**
+     * Gets the text the column of the compared property holds for the given one, which an attribute converter may store
+     * as another.
+     *
+     * @param text The text the property is compared to
+     * @return The corresponding text, or the given one when no converter stores it as a text
+     */
+    String stored(String text) {
+        BasicValueConverter<Object, ?> converter = converter();
+        Object stored = converter == null ? text : converter.toRelationalValue(text);
+        return stored instanceof String || stored instanceof Character ? stored.toString() : text;
+    }
+
+    /**
+     * Gets what converts the values of the compared property into those its column holds.
+     *
+     * @return The corresponding converter, or {@code null} when the mapping of the property has none
+     */
+    @SuppressWarnings("unchecked")
+    private @Nullable BasicValueConverter<Object, ?> converter() {
+        return mapping() instanceof ConvertedBasicType<?> converted ? (BasicValueConverter<Object, ?>) converted.getValueConverter() : null;
+    }
+
+    /**
+     * Gets how the values of the compared property are bound.
+     *
+     * @return The corresponding mapping, or {@code null} for a property of several columns, such as an association, or with
+     * another persistence provider than Hibernate
+     */
+    private @Nullable JdbcMapping mapping() {
+        // The node type of an attribute a generic superclass declares is the erasure of its type parameter
+        return path() instanceof SqmPath<?> compared && compared.getResolvedModel().getPathType() instanceof JdbcMapping mapping ? mapping : null;
     }
 
     /**
@@ -324,7 +443,7 @@ public final class RsqlComparison {
             throw new IllegalArgumentException("Cannot filter on collection property " + selector());
         }
         requireNoNul(argument);
-        if ("null".equalsIgnoreCase(argument.trim())) {
+        if (isNull(argument)) {
             return null;
         }
         Object value;
@@ -349,6 +468,16 @@ public final class RsqlComparison {
     }
 
     /**
+     * Tells whether an argument is the {@code null} literal of the RSQL convention, whatever its case.
+     *
+     * @param argument The argument to check
+     * @return {@code true} if the argument stands for the absence of a value, {@code false} otherwise
+     */
+    static boolean isNull(String argument) {
+        return "null".equalsIgnoreCase(argument.trim());
+    }
+
+    /**
      * Refuses an argument holding a NUL character, which PostgreSQL refuses in any text, failing the statement
      * with the very exception an API layer answers with a 500.
      *
@@ -368,7 +497,8 @@ public final class RsqlComparison {
      * a value at once, whatever its length, and are not counted.
      * <p>
      * A pattern holding a NUL character is refused as well: the predicate of an operator of its own builds its
-     * {@code like} from a raw argument, which no {@link #parse(String, Class)} has read.
+     * {@code like} from a raw argument, which no {@link #parse(String, Class)} has read. A bracket stands for itself, also
+     * on SQL Server, where the pattern escapes it.
      *
      * @param argument The argument to turn into a pattern
      * @return The corresponding pattern
@@ -383,7 +513,18 @@ public final class RsqlComparison {
         if (wildcards > MAX_WILDCARDS) {
             throw new IllegalArgumentException("Cannot filter on property %s with a pattern of more than %d wildcards".formatted(selector(), MAX_WILDCARDS));
         }
-        return argument.replace('*', '%');
+        String pattern = argument.replace('*', '%');
+        // A set holding nothing but the bracket, which would otherwise start one, such as [a-e]
+        return database() instanceof AbstractTransactSQLDialect ? pattern.replace("[", "[[]") : pattern;
+    }
+
+    /**
+     * Gets the database in use, as Hibernate describes it.
+     *
+     * @return The corresponding dialect, or {@code null} with another persistence provider
+     */
+    private @Nullable Dialect database() {
+        return criteriaBuilder instanceof NodeBuilder builder ? builder.getTypeConfiguration().getCurrentBaseSqlTypeIndicators().getDialect() : null;
     }
 
     /**

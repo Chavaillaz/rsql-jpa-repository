@@ -129,31 +129,40 @@ elements themselves, such as the `blend.share` of a blend component. A selector 
 not have, or reaching through an attribute that has none, such as `name.origin`, is rejected.
 
 An association or an embeddable named as the last attribute of a selector is compared as a whole, which only the
-`null` argument and the null operators do: `roaster==null` matches the entities having no roaster and
-`roaster=notnull=` those having one. A collection of entities or embeddables, on the other hand, is rejected as
-one, `roaster.coffees==null` comparing nothing an argument can be read as; compare an attribute of its elements
-instead, as `roaster.coffees.name==Geisha` does.
+`null` argument and the null operators do: `roaster==null` matches the entities having no roaster, a softly deleted
+one counting as none, and `roaster=notnull=` those having one. A collection of entities or embeddables, on the other
+hand, is rejected as one, `roaster.coffees==null` comparing nothing an argument can be read as; compare an attribute
+of its elements instead, as `roaster.coffees.name==Geisha` does.
 
 ### Operators
 
 - **`==` and `!=`** compare a string to its argument as a pattern, ignoring the case, where `*` stands for any
   characters as the `%` of SQL does, such as `name==*geisha*`, and the `_` of SQL for a single one, such as
-  `name==Ge_sha`. The pattern is lowered in the root locale rather than in the default one, so that the same filter
-  means the same wherever the application runs. Anything else is compared to the very value its argument spells,
-  `==null` matching the entities having no such value and `!=null` those having one.
+  `name==Ge_sha`. The pattern is lowered as the database lowers the property, so that the same filter means the same
+  wherever the application runs. A string an attribute converter stores as another text, such as an encoded one, is
+  compared exactly instead, its column holding nothing a pattern could match. Anything else is compared to the very
+  value its argument spells, `==null` matching the entities having no such value and `!=null` those having one.
 - **`=gt=`, `=ge=`, `=lt=` and `=le=`**, also written `>`, `>=`, `<` and `<=`, compare a property to the very value
   its argument spells, dates and times included: `packedAt=gt=2024-01-01T10:00:00` matches what was packed strictly
-  after that instant.
+  after that instant. An enumeration is compared in the order its constants are declared in, whatever its column holds,
+  where a sort follows the column and is alphabetical when it holds their names. A number an attribute converter stores
+  as text is compared as that text.
 - **`=in=` and `=out=`** compare a property to a list of exact values, no pattern involved, such as
-  `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything.
+  `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything. A `null` in a list
+  matches the entities having no such value, and leaves them out in an exclusion.
 - **`=null=` and `=notnull=`** take no argument and match the entities having no such value, or one, as `==null`
-  and `!=null` do.
+  and `!=null` do. What is behind an association the entity does not have is no value either, so that
+  `roaster.name==null` matches the entities having no roaster, along with those whose roaster has no name. Behind a
+  collection, the value is the one of an element: `notes.flavour==null` matches the entities having a note without
+  flavour, not those having no note. A collection of basic values has no value when it is empty: `certifications==null`
+  matches the entities holding no certification, and `certifications!=null` those holding one.
 
 Conditions are combined with `;` (and), `,` (or) and parentheses, as the RSQL specification describes.
 
 ### Arguments
 
-An argument is read as the very type of the property it is compared to, as the metamodel reports it:
+An argument is read as the very type of the property it is compared to, the one the entity sets for it when a generic
+superclass declares it, as an identifier often is:
 
 - **A string**, a boolean spelled `true` or `false` whatever its case, a single character, a `byte`, a `short`, an
   `int`, a `long`, a `float`, a `double`, a `BigInteger` or a `BigDecimal`.
@@ -166,6 +175,10 @@ An argument is read as the very type of the property it is compared to, as the m
   server, and a `java.sql` date, time or timestamp as its own `valueOf` reads it.
 - **A value type of the application** exposing a static `valueOf(String)` method, the convention the JDK value
   types follow; teach the dialect any other one, see [Extending the dialect](#extending-the-dialect).
+
+A time written with more digits than the database is sent is cut rather than rounded, so that the last nanosecond of a
+day, `23:59:59.999999999`, is never compared as midnight. A `LocalTime` is sent in milliseconds, a date and time in
+microseconds to PostgreSQL and MySQL, and in steps of 100 nanoseconds to SQL Server.
 
 The `null` literal, whatever its case, stands for the absence of a value rather than for the text `null`, so that
 `decafLabel==null` matches the entities having none.
@@ -218,14 +231,21 @@ wrong result.
   `certifications==Organic`, whose elements are compared. A comparison counts once however many arguments it has, so
   that `origin=in=(Ethiopia,Panama)` counts 1 where `origin==Ethiopia,origin==Panama` counts 2. An association compared
   as a whole, such as `notes.coffee==null`, and an operator of your own count four times as much once they reach
-  through something.
+  through something, and so does `roaster==null` where the roaster has to be looked up, as one that may be softly
+  deleted.
+- **An expression holding more than 2,000 arguments**, one ordering an enumeration counting for each of its constants,
+  which the statement lists. Each of them is a parameter of the statement, of which SQL Server takes 2,100 at most, those
+  of the page and of your own conditions included, while Oracle takes seconds to bind 10,000.
 - **An expression nesting its parentheses deeper than `RsqlDialect.MAX_NESTING_DEPTH`** levels, refused
   before the parser recurses into them, since a few kilobytes of parentheses are otherwise enough to overflow the
   stack of the parser, of the translation and of the persistence provider alike.
 - **A string pattern holding more than `RsqlComparison.MAX_WILDCARDS` wildcards**, `*` or `%`, not counting those
   ending it, such as `name==*e*e*e*e*x`, which can take H2 seconds to match against a single value, and **any
   pattern matched against a string not held as text**, such as a `@Lob` one, which Hibernate would otherwise refuse
-  to lower for the comparison.
+  to lower for the comparison, **or held as another text** by an attribute converter, which it would never match.
+- **A large object compared to anything but `null`, or ordered at all**, such as a `@Lob` string in
+  `description=in=(Floral)`: PostgreSQL would compare the numbers of the objects rather than their text, and keep one more
+  for each argument, while Oracle would fail the statement.
 - **A decimal argument whose scale lies beyond `ArgumentParser.MAX_DECIMAL_SCALE`**, negative or positive, such as
   `price=lt=1e30000000`, which takes a few bytes to send but seconds for the database to bind, and **a decimal or
   integer argument written with more than `ArgumentParser.MAX_DECIMAL_LENGTH` characters**, whose digits take the
@@ -250,6 +270,16 @@ public PaginationResult<CoffeeEntity> searchFromOrigin(String origin, String rsq
 These criteria can restrict any query, a deletion or one taking a lock included, since they join nothing on it: the
 comparisons reaching through an association are evaluated in an `exists` subquery as well, a single one for those
 combined by the same operator.
+
+MySQL refuses a deletion or an update reading the table it changes, as one reaching through an association or a
+collection does. Hibernate ORM works around it since its version 7.3 when it uses its `MySQLDialect`, which
+`hibernate.dialect` has to name if MySQL is reached with the driver of MariaDB. With an earlier version, load the
+entities and delete them one by one, as `deleteAll(search(rsql))` does.
+
+On any database, **do not filter a deletion by a collection held in a table of its own**, be it an element collection or
+an association with a join table, as `certifications==Organic` does. Hibernate ORM empties these tables for the matching
+entities first, and then finds none of them to delete: they stay, but what their collections held is lost. Load the
+entities there as well, above all when the query comes from a consumer, which may name any property.
 
 ## Extending the dialect
 
@@ -283,9 +313,11 @@ builder, the query the predicate belongs to, the path of the compared property, 
 consumer sent them and the values they are read as. The property is navigated and the arguments are read on demand,
 so that an operator comparing something else, such as the size of the collection its `parent()` and `attribute()`
 name, is free to do so. Once it reaches through an association or a collection, a comparison of your own operator is
-evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. Building a
-`like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold, and `unsupported()` refuses a
-comparison as the bad request it is.
+evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. What is behind
+an association the entity does not have is null there too, which an operator of yours building an `is null` or negating
+a subquery matches. Building a `like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold and
+escapes the bracket SQL Server would start a set of characters with, and `unsupported()` refuses a comparison as the bad
+request it is.
 
 The parser of the dialect accepts exactly its operators, so that one it does not know is refused while the query is
 parsed. Registering an argument type leaves the reading of every other one untouched, along with the checks applying
@@ -352,10 +384,11 @@ workflow runs the tests on PostgreSQL, SQL Server and Oracle too.
 
 ### Releasing
 
-A release is made by the maintainer, from a clean working tree: `sh release.sh` asks for the version, sets it
-in the POM, and pushes that commit as a tag of the same name. `master` then moves to the next minor version,
-such as `2.2.0-SNAPSHOT` after `2.1.0`, unless it builds a later one already, in a commit of its own to push
-with the next ones: Maven sorts the snapshot of a version before its release.
+A release is made by the maintainer, from a clean working tree of `master` as it is on GitHub, or of the branch
+of an earlier version (such as `2.2.x`): `sh release.sh` asks for the version, sets it in the POM, and pushes
+that commit as a tag of the same name. `master` then moves to the next minor version, such as `2.2.0-SNAPSHOT`
+after `2.1.0`, unless it builds a later one already, in a commit of its own to push before the next release:
+Maven sorts the snapshot of a version before its release.
 Publishing a GitHub release for that tag then starts the [workflow](.github/workflows/maven-publish.yml)
 building, signing and publishing the artifacts to Maven Central, and publishing the JAR to GitHub Packages. The
 same workflow publishes the snapshot of `master` to GitHub Packages once the code quality checks pass on a push,
