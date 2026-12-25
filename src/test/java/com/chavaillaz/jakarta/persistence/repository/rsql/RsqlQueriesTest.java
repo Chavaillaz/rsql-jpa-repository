@@ -534,6 +534,27 @@ class RsqlQueriesTest extends HibernateTest {
                 .withMessage("Cannot filter on property description with !=");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"=in=(Floral)", "=out=(null,Floral)", "=gt=Floral", "=ge=Floral", "=lt=Floral", "=le=Floral", "=lt=null"})
+    @DisplayName("rejects comparing a large object to a value, as PostgreSQL knows it by its number and Oracle compares none")
+    void rejectsComparingALargeObject(String comparison) {
+        String operator = comparison.substring(0, comparison.lastIndexOf('=') + 1);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> count("description" + comparison))
+                .withMessage("Cannot filter on property description with " + operator);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"==null, 7", "=null=, 7", "=in=(null), 7", "!=null, 1", "=notnull=, 1", "=out=(null), 1"})
+    @DisplayName("compares a large object to nothing, whatever the operator asking for it")
+    void comparesALargeObjectToNothing(String comparison, long expected) {
+        CoffeeEntity described = coffee("Decaf");
+        described.setDescription("Floral");
+        persist(described);
+
+        assertThat(count("description" + comparison)).isEqualTo(expected);
+    }
+
     /**
      * A converter is free to refuse a value of the very type it converts, and Hibernate applies it while binding
      * the statement, where the exception it raises is no illegal argument at all.

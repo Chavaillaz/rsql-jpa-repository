@@ -240,6 +240,9 @@ wrong result.
   ending it, such as `name==*e*e*e*e*x`, which can take H2 seconds to match against a single value, and **any
   pattern matched against a string not held as text**, such as a `@Lob` one, which Hibernate would otherwise refuse
   to lower for the comparison, **or held as another text** by an attribute converter, which it would never match.
+- **A large object compared to anything but `null`, or ordered at all**, such as a `@Lob` string in
+  `description=in=(Floral)`: PostgreSQL would compare the numbers of the objects rather than their text, and keep one more
+  for each argument, while Oracle would fail the statement.
 - **A decimal argument whose scale lies beyond `ArgumentParser.MAX_DECIMAL_SCALE`**, negative or positive, such as
   `price=lt=1e30000000`, which takes a few bytes to send but seconds for the database to bind, and **a decimal or
   integer argument written with more than `ArgumentParser.MAX_DECIMAL_LENGTH` characters**, whose digits take the
