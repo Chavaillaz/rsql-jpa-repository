@@ -1,5 +1,7 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
+import static org.apache.commons.lang3.StringUtils.isAsciiPrintable;
+
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Path;
@@ -10,6 +12,7 @@ import java.util.Objects;
 import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -20,9 +23,9 @@ import org.jspecify.annotations.Nullable;
  * very value its argument spells, the {@code null} literal comparing a property to nothing.
  * <p>
  * A pattern is lowered in the root locale rather than in the default one, so that the same filter means the same
- * wherever the application runs: a Turkish or Azeri locale lowers the I of Istanbul into a dotless one, which the
- * lower of the database never spells, so that {@code name==Istanbul*} would match nothing there and everything a
- * consumer expects anywhere else.
+ * wherever the application runs. One holding a letter some database lowers its own way, such as the I of Istanbul,
+ * dotless in a Turkish locale, or the sigma ending a Greek word, is lowered by the database, as what it is matched
+ * against, so that a value matches itself. Any other is not, since a database may lower it anew for each row it reads.
  */
 final class ComparisonPredicates {
 
@@ -44,7 +47,7 @@ final class ComparisonPredicates {
             return criteriaBuilder.isNull(comparison.path());
         }
         if (value instanceof String text) {
-            return criteriaBuilder.like(criteriaBuilder.lower(comparison.path()), comparison.pattern(text).toLowerCase(Locale.ROOT));
+            return matches(comparison, text);
         }
         return criteriaBuilder.equal(comparison.path(), value);
     }
@@ -63,9 +66,42 @@ final class ComparisonPredicates {
             return criteriaBuilder.isNotNull(comparison.path());
         }
         if (value instanceof String text) {
-            return criteriaBuilder.notLike(criteriaBuilder.lower(comparison.path()), comparison.pattern(text).toLowerCase(Locale.ROOT));
+            return criteriaBuilder.not(matches(comparison, text));
         }
         return criteriaBuilder.notEqual(comparison.path(), value);
+    }
+
+    /**
+     * Matches the entities whose property matches a text as a pattern, ignoring the case.
+     *
+     * @param comparison The comparison to build the predicate of
+     * @param text       The text to match, with its wildcards
+     * @return The corresponding predicate
+     */
+    private static Predicate matches(RsqlComparison comparison, String text) {
+        CriteriaBuilder criteriaBuilder = comparison.criteriaBuilder();
+        Expression<String> lowered = criteriaBuilder.lower(comparison.path());
+        String pattern = comparison.pattern(text);
+        Predicate like = criteriaBuilder.like(lowered, pattern.toLowerCase(Locale.ROOT));
+        if (pattern.codePoints().allMatch(ComparisonPredicates::isLoweredAlike)) {
+            return like;
+        }
+
+        Expression<String> value = ((HibernateCriteriaBuilder) criteriaBuilder).value(pattern);
+        Predicate loweredByDatabase = criteriaBuilder.like(lowered, criteriaBuilder.lower(value));
+        // Most databases lower a sigma ending a word as any other, and some of them nothing but the letters of ASCII
+        return isAsciiPrintable(pattern) ? loweredByDatabase : criteriaBuilder.or(like, loweredByDatabase);
+    }
+
+    /**
+     * Tells whether Java and every database lower a letter alike, as they do those of ASCII, except for the I, dotless in a
+     * Turkish locale.
+     *
+     * @param letter The letter to check
+     * @return {@code true} if there is nothing to lower or a single way to do so, {@code false} otherwise
+     */
+    private static boolean isLoweredAlike(int letter) {
+        return letter == Character.toLowerCase(letter) || (letter < 128 && letter != 'I');
     }
 
     /**
