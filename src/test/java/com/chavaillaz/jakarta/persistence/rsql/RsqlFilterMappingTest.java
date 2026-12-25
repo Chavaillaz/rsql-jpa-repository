@@ -155,6 +155,7 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids(property + "==null")).as("the first crate has no element, and the last one no more").containsExactly(2L);
         assertThat(ids(property + "==null,id==0")).as("next to another alternative").containsExactly(2L);
         assertThat(ids("%1$s==null;%1$s==null".formatted(property))).as("next to another condition").containsExactly(2L);
+        assertThat(ids(property + "=in=(A,null)")).containsExactly(2L, 3L);
         assertThat(ids(property + "=out=()")).containsExactly(2L, 3L);
         assertThat(ids(property + "=missing=")).as("with an operator of an application").containsExactly(2L);
     }

@@ -145,7 +145,8 @@ of its elements instead, as `roaster.coffees.name==Geisha` does.
   its argument spells, dates and times included: `packedAt=gt=2024-01-01T10:00:00` matches what was packed strictly
   after that instant.
 - **`=in=` and `=out=`** compare a property to a list of exact values, no pattern involved, such as
-  `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything.
+  `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything. A `null` in a list
+  matches the entities having no such value, and leaves them out in an exclusion.
 - **`=null=` and `=notnull=`** take no argument and match the entities having no such value, or one, as `==null`
   and `!=null` do. What is behind an association the entity does not have is no value either, so that
   `roaster.name==null` matches the entities having no roaster, along with those whose roaster has no name. Behind a

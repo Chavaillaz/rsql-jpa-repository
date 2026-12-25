@@ -362,6 +362,7 @@ class RsqlQueriesTest extends HibernateTest {
         persist(coffee("Xigera"));
 
         assertThat(names("roaster==null")).as("Xigera has no roaster").containsExactly("Xigera");
+        assertThat(names("roaster=in=(null)")).containsExactly("Xigera");
         assertThat(count("roaster!=null")).isEqualTo(7);
         assertThat(count("roaster=notnull=")).isEqualTo(7);
     }
@@ -399,8 +400,22 @@ class RsqlQueriesTest extends HibernateTest {
     void matchesWithAnEmptyList() {
         assertThat(count("origin=in=()")).isZero();
         assertThat(count("origin=out=()")).isEqualTo(7);
-        assertThat(count("origin=in=(" + ETHIOPIA + ",null)")).as("a null argument of a list matches nothing").isEqualTo(3);
         assertThat(count("strength==null")).as("a primitive attribute is never null").isZero();
+    }
+
+    @Test
+    @DisplayName("matches the entities having no value with a null in a list, and leaves them out with one in an exclusion")
+    void matchesWithANullInAList() {
+        CoffeeEntity washed = coffee("Wush Wush");
+        washed.setDecafLabel("Water");
+        CoffeeEntity steamed = coffee("Xigera");
+        steamed.setDecafLabel("Steam");
+        persist(washed, steamed);
+
+        assertThat(count("decafLabel=in=(Water,null)")).as("one having that label and the seven having none").isEqualTo(8);
+        assertThat(count("decafLabel=in=(null)")).isEqualTo(7);
+        assertThat(names("decafLabel=out=(Water,null)")).containsExactly("Xigera");
+        assertThat(names("decafLabel=out=(null)")).containsExactly("Wush Wush", "Xigera");
     }
 
     @Test
