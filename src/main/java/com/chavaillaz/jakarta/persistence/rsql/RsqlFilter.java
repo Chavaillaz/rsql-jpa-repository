@@ -58,7 +58,7 @@ import org.hibernate.query.criteria.JpaTreatedPath;
  * by an entity sharing the identifier. So is one going from an association to a collection, and to no further one: every
  * entity having that association shares the elements, which are joined there rather than looked up again for each of
  * these entities until a page is full. So is any comparison leading to a collection within an alternative of an OR, or
- * to a softly deleted one.
+ * to a softly deleted one, and one asking whether the first collection it leads to is empty.
  * <p>
  * The associations can also be joined on the very root of a query that allows it, as a search or a count does, see
  * {@link #toJoinedPredicate(CriteriaBuilder, CommonAbstractCriteria, Root)}.
@@ -267,10 +267,13 @@ public final class RsqlFilter<E> {
             throw new IllegalArgumentException("Cannot filter on property %s with unknown operator %s".formatted(node.getSelector(), node.getOperator()));
         }
 
-        PropertyPath property = PropertyPath.resolve(metamodel, entityType, node.getSelector(), selectors.apply(node.getSelector()));
+        PropertyPath resolved = PropertyPath.resolve(metamodel, entityType, node.getSelector(), selectors.apply(node.getSelector()));
         boolean custom = !RsqlDialect.DEFAULT.holds(predicate);
+        boolean matchesNull = matchesNull(predicate, node.getArguments());
+        // No element of a collection is null, so that a comparison matching what has no value asks for an empty one
+        PropertyPath property = resolved.plural() && matchesNull ? resolved.orEmpty() : resolved;
         // The predicate of an application may match what has no value as well
-        boolean elementRequired = property.needsElement(metamodel, entityType, matchesNull(predicate, node.getArguments()) || custom);
+        boolean elementRequired = property.needsElement(metamodel, entityType, matchesNull || custom);
         ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect, elementRequired);
 
         Filter<E> filter = (criteriaBuilder, query, root, joins) -> comparison.toPredicate(property, criteriaBuilder, query, root);

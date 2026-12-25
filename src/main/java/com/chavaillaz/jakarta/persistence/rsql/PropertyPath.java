@@ -463,6 +463,19 @@ final class PropertyPath {
         return nestable && collections().count() > 1 ? behind(collections().findFirst().orElseThrow() + 1) : null;
     }
 
+    /**
+     * Gets this path for a comparison matching an empty collection as well: its elements are left joined, so that the
+     * compared value is {@code null} when there is none. Hibernate does not support that in a subquery starting from an
+     * entity or a join of the query it belongs to, unless the path goes through another collection first.
+     *
+     * @return The corresponding path to the elements of the same collection
+     */
+    PropertyPath orEmpty() {
+        List<Step> orEmpty = new ArrayList<>(steps);
+        orEmpty.set(steps.size() - 1, new Step(attribute(), LEFT));
+        return new PropertyPath(selector, orEmpty, javaType, plural, managed, nestable && collections().findAny().isPresent());
+    }
+
     private PropertyPath behind(int position) {
         return new PropertyPath(selector, steps.subList(position, steps.size()), javaType, plural, managed, nestable);
     }
@@ -537,7 +550,15 @@ final class PropertyPath {
          * @return The corresponding path
          */
         private Path<?> navigate(Path<?> parent) {
-            return join == null ? parent.get(attribute.getName()) : ((From<?, ?>) parent).join(attribute.getName(), join);
+            if (join == null) {
+                return parent.get(attribute.getName());
+            }
+            Join<?, ?> joined = ((From<?, ?>) parent).join(attribute.getName(), join);
+            if (join == LEFT && attribute.isCollection()) {
+                // Lets the database stop at the first element, which would otherwise read them all in search of a null one
+                joined.on(joined.isNotNull());
+            }
+            return joined;
         }
 
     }

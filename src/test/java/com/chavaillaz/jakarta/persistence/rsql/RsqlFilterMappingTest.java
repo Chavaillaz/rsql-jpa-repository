@@ -27,7 +27,9 @@ import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.persistence.metamodel.Metamodel;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -252,6 +254,21 @@ class RsqlFilterMappingTest extends HibernateTest {
         });
     }
 
+    @Test
+    @DisplayName("asks with a null whether a map is empty, as one behind an association that is not set is")
+    void comparesAMapToNull() {
+        Importer limited = importer(1, "Java");
+        limited.quotas.put("Arabica", 10);
+        Importer unlimited = importer(2, "Mocha");
+        Crate limitless = crate(1);
+        Crate inspected = crate(2, limited);
+        persist(limited, unlimited, limitless, inspected, crate(3, unlimited), inspection(1, limitless, null), inspection(2, inspected, null));
+
+        assertThat(ids("importer.quotas==null")).containsExactly(1L, 3L);
+        assertThat(ids("importer.quotas!=null")).containsExactly(2L);
+        assertThat(ids("inspections.crate.importer.quotas==null")).as("behind a collection an element of which has to exist").containsExactly(1L);
+    }
+
     /**
      * The subquery of a collection cannot start from such a root, where Hibernate forgets the subtype or the table of the
      * crates.
@@ -346,6 +363,9 @@ class RsqlFilterMappingTest extends HibernateTest {
         private Long id;
 
         private String name;
+
+        @ElementCollection
+        private Map<String, Integer> quotas = new HashMap<>();
 
     }
 
