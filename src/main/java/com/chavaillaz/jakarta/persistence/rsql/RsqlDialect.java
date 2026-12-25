@@ -87,15 +87,29 @@ public final class RsqlDialect {
         Map<ComparisonOperator, ComparisonPredicate> predicates = new LinkedHashMap<>();
         predicates.put(RSQLOperators.EQUAL, ComparisonPredicates::equal);
         predicates.put(RSQLOperators.NOT_EQUAL, ComparisonPredicates::notEqual);
-        predicates.put(RSQLOperators.GREATER_THAN, ComparisonPredicates::greaterThan);
-        predicates.put(RSQLOperators.GREATER_THAN_OR_EQUAL, ComparisonPredicates::greaterThanOrEqual);
-        predicates.put(RSQLOperators.LESS_THAN, ComparisonPredicates::lessThan);
-        predicates.put(RSQLOperators.LESS_THAN_OR_EQUAL, ComparisonPredicates::lessThanOrEqual);
+        predicates.put(RSQLOperators.GREATER_THAN, ordering(ComparisonPredicates::greaterThan));
+        predicates.put(RSQLOperators.GREATER_THAN_OR_EQUAL, ordering(ComparisonPredicates::greaterThanOrEqual));
+        predicates.put(RSQLOperators.LESS_THAN, ordering(ComparisonPredicates::lessThan));
+        predicates.put(RSQLOperators.LESS_THAN_OR_EQUAL, ordering(ComparisonPredicates::lessThanOrEqual));
         predicates.put(RSQLOperators.IN, ComparisonPredicates::in);
         predicates.put(RSQLOperators.NOT_IN, ComparisonPredicates::notIn);
         predicates.put(RSQLOperators.IS_NULL, ComparisonPredicates::isNull);
         predicates.put(RSQLOperators.NOT_NULL, ComparisonPredicates::isNotNull);
         return predicates;
+    }
+
+    /**
+     * Has an operator ordering a property refuse a large object whatever it is compared to, since not every database
+     * orders one.
+     *
+     * @param predicate The predicate of the operator
+     * @return The predicate refusing a large object first
+     */
+    private static ComparisonPredicate ordering(ComparisonPredicate predicate) {
+        return comparison -> {
+            comparison.requireNoLargeObject();
+            return predicate.toPredicate(comparison);
+        };
     }
 
     /**

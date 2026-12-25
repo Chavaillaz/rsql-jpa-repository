@@ -220,6 +220,20 @@ public final class RsqlComparison {
     }
 
     /**
+     * Refuses to compare the property to a value when its column holds a large object, such as the text of a {@code @Lob}
+     * string: PostgreSQL would compare the number of the object rather than its text, keeping another object for each
+     * argument, and Oracle would fail the statement.
+     *
+     * @throws IllegalArgumentException if the column of the compared property holds a large object
+     */
+    void requireNoLargeObject() {
+        JdbcMapping mapping = mapping();
+        if (mapping != null && mapping.getJdbcType().isLob()) {
+            throw unsupported();
+        }
+    }
+
+    /**
      * Gets the path the compared property is read or joined from, which is the root or join of the query for a
      * property of the entity itself, so that an operator comparing something else than the property, such as the
      * size of a collection, can navigate it itself.
