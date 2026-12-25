@@ -294,8 +294,9 @@ so that an operator comparing something else, such as the size of the collection
 name, is free to do so. Once it reaches through an association or a collection, a comparison of your own operator is
 evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. What is behind
 an association the entity does not have is null there too, which an operator of yours building an `is null` or negating
-a subquery matches. Building a `like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold, and
-`unsupported()` refuses a comparison as the bad request it is.
+a subquery matches. Building a `like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold and
+escapes the bracket SQL Server would start a set of characters with, and `unsupported()` refuses a comparison as the bad
+request it is.
 
 The parser of the dialect accepts exactly its operators, so that one it does not know is refused while the query is
 parsed. Registering an argument type leaves the reading of every other one untouched, along with the checks applying

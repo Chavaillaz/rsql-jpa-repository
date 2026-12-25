@@ -15,6 +15,8 @@ import java.util.Map;
 
 import cz.jirutka.rsql.parser.ast.ComparisonNode;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
+import org.hibernate.dialect.AbstractTransactSQLDialect;
+import org.hibernate.query.sqm.NodeBuilder;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
 import org.hibernate.type.ConvertedBasicType;
 import org.hibernate.type.descriptor.converter.spi.BasicValueConverter;
@@ -405,7 +407,8 @@ public final class RsqlComparison {
      * a value at once, whatever its length, and are not counted.
      * <p>
      * A pattern holding a NUL character is refused as well: the predicate of an operator of its own builds its
-     * {@code like} from a raw argument, which no {@link #parse(String, Class)} has read.
+     * {@code like} from a raw argument, which no {@link #parse(String, Class)} has read. A bracket stands for itself, also
+     * on SQL Server, where the pattern escapes it.
      *
      * @param argument The argument to turn into a pattern
      * @return The corresponding pattern
@@ -420,7 +423,19 @@ public final class RsqlComparison {
         if (wildcards > MAX_WILDCARDS) {
             throw new IllegalArgumentException("Cannot filter on property %s with a pattern of more than %d wildcards".formatted(selector(), MAX_WILDCARDS));
         }
-        return argument.replace('*', '%');
+        String pattern = argument.replace('*', '%');
+        // A set holding nothing but the bracket, which would otherwise start one, such as [a-e]
+        return isTransactSql() ? pattern.replace("[", "[[]") : pattern;
+    }
+
+    /**
+     * Tells whether the database speaks Transact-SQL, as SQL Server does.
+     *
+     * @return {@code true} for such a database, {@code false} otherwise
+     */
+    private boolean isTransactSql() {
+        return criteriaBuilder instanceof NodeBuilder builder
+                && builder.getTypeConfiguration().getCurrentBaseSqlTypeIndicators().getDialect() instanceof AbstractTransactSQLDialect;
     }
 
     /**
