@@ -151,7 +151,8 @@ of its elements instead, as `roaster.coffees.name==Geisha` does.
   and `!=null` do. What is behind an association the entity does not have is no value either, so that
   `roaster.name==null` matches the entities having no roaster, along with those whose roaster has no name. Behind a
   collection, the value is the one of an element: `notes.flavour==null` matches the entities having a note without
-  flavour, not those having no note.
+  flavour, not those having no note. A collection of basic values has no value when it is empty: `certifications==null`
+  matches the entities holding no certification, and `certifications!=null` those holding one.
 
 Conditions are combined with `;` (and), `,` (or) and parentheses, as the RSQL specification describes.
 

@@ -170,8 +170,7 @@ public final class RsqlComparison {
     @SuppressWarnings("unchecked")
     public <T> Path<T> path() {
         if (property.plural() && property.managed()) {
-            // Only the attributes of such an element compare to an argument, as in notes.flavour, and an element
-            // reached through an inner join is never null, so that a comparison to null would match nothing
+            // Only the attributes of such an element compare to an argument, as in notes.flavour, even to null
             throw new IllegalArgumentException("Cannot filter on collection property " + selector());
         }
         if (path == null) {
