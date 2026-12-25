@@ -138,7 +138,8 @@ final class ComparisonPredicates {
     }
 
     /**
-     * Matches the entities having no such property value, as {@code ==null} does.
+     * Matches the entities having no such property value, as {@code ==null} does, a collection having none when it is
+     * empty.
      *
      * @param comparison The comparison to build the predicate of
      * @return The corresponding predicate

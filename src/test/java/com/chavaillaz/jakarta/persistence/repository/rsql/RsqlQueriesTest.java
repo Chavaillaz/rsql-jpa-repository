@@ -328,6 +328,18 @@ class RsqlQueriesTest extends HibernateTest {
                 .isEqualTo(1);
     }
 
+    @Test
+    @DisplayName("asks with a null whether a collection of basic values is empty")
+    void comparesACollectionToNull() {
+        assertThat(names("certifications==null")).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA, KONA, YIRGACHEFFE);
+        assertThat(count("certifications=null=")).isEqualTo(5);
+        assertThat(count("certifications=out=()")).as("an empty exclusion matching everything").isEqualTo(7);
+        assertThat(names("certifications!=null")).containsExactly(HARRAR, SIDAMO);
+        assertThat(names("certifications=in=(Organic,null)")).as("or holds another one of a list").hasSize(6).doesNotContain(HARRAR);
+        assertThat(names("certifications==null,name==" + HARRAR)).as("next to another alternative").hasSize(6).doesNotContain(SIDAMO);
+        assertThat(names("notes.coffee.certifications==null;notes.flavour==Floral")).as("behind another collection").containsExactly(BOURBON_POINTU, YIRGACHEFFE);
+    }
+
     /**
      * The selector of a comparison is navigated attribute by attribute, each of them joined as its kind requires,
      * which a comparison reaching an association through another one or through a collection depends on.
