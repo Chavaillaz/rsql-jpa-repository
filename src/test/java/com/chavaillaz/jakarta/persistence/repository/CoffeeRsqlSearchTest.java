@@ -196,12 +196,13 @@ class CoffeeRsqlSearchTest extends HibernateTest {
     }
 
     @Test
-    @DisplayName("matches nothing behind an association that is not set, not even null")
-    void matchesNothingBehindAnUnsetAssociation() {
+    @DisplayName("reads what is behind an association that is not set as null")
+    void readsNullBehindAnUnsetAssociation() {
         persist(coffee("Xigera"));
 
-        assertThat(searchAll("roaster==null")).as("the name of a roaster Xigera does not have").isEmpty();
-        assertThat(countAll("roaster=out=(),roaster==null")).as("every coffee but Xigera").isEqualTo(7);
+        assertThat(namesOf(searchAll("roaster==null"))).as("the name of a roaster Xigera does not have").containsExactly("Xigera");
+        assertThat(countAll("roaster==null")).isOne();
+        assertThat(countAll("roaster!=null")).as("every coffee but Xigera").isEqualTo(7);
     }
 
     @Test

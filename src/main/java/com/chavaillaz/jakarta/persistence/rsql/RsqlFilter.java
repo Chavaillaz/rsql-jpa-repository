@@ -7,9 +7,12 @@ import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.Path;
+import jakarta.persistence.criteria.PluralJoin;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import jakarta.persistence.metamodel.EntityType;
 import jakarta.persistence.metamodel.Metamodel;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,6 +28,7 @@ import cz.jirutka.rsql.parser.ast.ComparisonNode;
 import cz.jirutka.rsql.parser.ast.LogicalNode;
 import cz.jirutka.rsql.parser.ast.Node;
 import cz.jirutka.rsql.parser.ast.OrNode;
+import cz.jirutka.rsql.parser.ast.RSQLOperators;
 import cz.jirutka.rsql.parser.ast.RSQLVisitor;
 import org.hibernate.query.criteria.JpaTreatedPath;
 
@@ -41,11 +45,11 @@ import org.hibernate.query.criteria.JpaTreatedPath;
  * The comparisons reaching through an association or a collection are evaluated in a correlated {@code exists}
  * subquery, a join of the query itself dropping the entities having no associated row, or repeating an entity once
  * per matching element. Those combined by the same operator share a subquery, which reads the entity once and left
- * joins each association once, however many of them reach through it: an entity having no such association matches
- * none of them, but still another alternative of an OR. A collection is looked up in a further subquery, one for each
- * comparison, so that two comparisons reaching through the same collection are satisfied by two different elements,
- * and one for each collection a selector goes through, inside that of the collection before it, whose elements would
- * otherwise be multiplied.
+ * joins each association once, however many of them reach through it: what is behind an association the entity does
+ * not have is null, and the entity still matches another alternative of an OR. A collection is looked up in a further
+ * subquery, one for each comparison, so that two comparisons reaching through the same collection are satisfied by two
+ * different elements, and one for each collection a selector goes through, inside that of the collection before it,
+ * whose elements would otherwise be multiplied.
  * <p>
  * A comparison to an association as a whole, or whose operator is not one of {@link RsqlDialect#DEFAULT}, is
  * evaluated in a subquery of its own once it reaches through something: either may join more than what it reaches
@@ -262,7 +266,10 @@ public final class RsqlFilter<E> {
         }
 
         PropertyPath property = PropertyPath.resolve(metamodel, entityType, node.getSelector(), selectors.apply(node.getSelector()));
-        ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect);
+        boolean custom = !RsqlDialect.DEFAULT.holds(predicate);
+        // The predicate of an application may match what has no value as well
+        boolean elementRequired = property.needsElement(metamodel, entityType, matchesNull(predicate, node.getArguments()) || custom);
+        ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect, elementRequired);
 
         Filter<E> filter = (criteriaBuilder, query, root, joins) -> comparison.toPredicate(property, criteriaBuilder, query, root);
         if (!property.joins()) {
@@ -270,7 +277,7 @@ public final class RsqlFilter<E> {
         }
         // The predicate of an application is free to join anything else, and Hibernate joins the row of an association
         // compared as a whole where its foreign key does not tell whether there is one
-        boolean free = property.attribute().isAssociation() || !RsqlDialect.DEFAULT.holds(predicate);
+        boolean free = property.attribute().isAssociation() || custom;
         // Oracle joins the subqueries of all the alternatives of an OR at once, but not one inside another
         boolean shared = !free && property.sharesRoot() && !(alternative && property.leadsToCollection());
         Filter<E> joined = (criteriaBuilder, query, root, joins) -> comparison.toJoinedPredicate(property, criteriaBuilder, query, root, joins);
@@ -279,6 +286,22 @@ public final class RsqlFilter<E> {
         // What it may join costs a database as much as a further collection
         long attributes = free ? property.attributes() * COLLECTION_FACTOR : property.attributes();
         return new ResolvedNode<>(shared ? joined : nested, nested, shared, free || property.leadsToCollection(), attributes);
+    }
+
+    /**
+     * Tells whether a comparison matches a property having no value, as the default operators do for the {@code null}
+     * literal, and an exclusion of nothing.
+     *
+     * @param predicate The predicate of the operator
+     * @param arguments The arguments of the comparison
+     * @return {@code true} if the comparison matches a property having no value, {@code false} otherwise
+     */
+    private static boolean matchesNull(ComparisonPredicate predicate, List<String> arguments) {
+        if (predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.EQUAL)) {
+            return arguments.stream().anyMatch(RsqlComparison::isNull);
+        }
+        return predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.IS_NULL)
+                || (predicate == RsqlDialect.DEFAULT.predicate(RSQLOperators.NOT_IN) && arguments.isEmpty());
     }
 
     /**
@@ -314,7 +337,8 @@ public final class RsqlFilter<E> {
      * {@link #toPredicate(CriteriaBuilder, CommonAbstractCriteria, Root) the other one} does: the associations its
      * comparisons reach through are left joined on that root, once each, rather than in a subquery reading the
      * entity again. A collection is still looked up in a subquery, so that no entity is repeated, and next to such an
-     * alternative of an OR, the associations of the other ones are joined in a subquery as well.
+     * alternative of an OR, the associations of the other ones are joined in a subquery as well. Negated, it leaves out
+     * an entity whose property is null, as behind an association it does not have, which the other one then matches.
      * <p>
      * Only a query selecting or counting entities can be restricted with it. An update or a deletion joins nothing in
      * JPA, and Hibernate may lock the entities of a query holding an outer join in a further statement, which does not
@@ -381,11 +405,13 @@ public final class RsqlFilter<E> {
      * A comparison of an RSQL query along with the predicate of its operator, to build wherever the property it
      * compares is navigated from.
      *
-     * @param node      The comparison node
-     * @param predicate The predicate of the operator
-     * @param dialect   The dialect the query is translated with
+     * @param node            The comparison node
+     * @param predicate       The predicate of the operator
+     * @param dialect         The dialect the query is translated with
+     * @param elementRequired {@code true} if the predicate may match an entity having no element of the collection its
+     *                        property is reached through, {@code false} otherwise
      */
-    private record ResolvedComparison(ComparisonNode node, ComparisonPredicate predicate, RsqlDialect dialect) {
+    private record ResolvedComparison(ComparisonNode node, ComparisonPredicate predicate, RsqlDialect dialect, boolean elementRequired) {
 
         /**
          * Builds the predicate of the comparison on a root it shares with others, left joining the associations its
@@ -402,11 +428,9 @@ public final class RsqlFilter<E> {
         private Predicate toJoinedPredicate(PropertyPath property, CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<?> root, Map<List<?>, Join<?, ?>> joins) {
             From<?, ?> owner = property.joinAssociations(root, joins);
             PropertyPath path = property.behindAssociations();
-            Predicate comparison = path.joins()
+            return path.joins()
                     ? exists(criteriaBuilder, query, matching -> toElementPredicate(path, criteriaBuilder, matching, correlate(matching, owner)))
                     : toPredicate(path, criteriaBuilder, query, owner);
-            // An entity having no such association is joined to nothing, which must not match as a null property
-            return owner == root ? comparison : criteriaBuilder.and(criteriaBuilder.isNotNull(owner), comparison);
         }
 
         /**
@@ -442,13 +466,49 @@ public final class RsqlFilter<E> {
         private Predicate toPredicate(PropertyPath path, CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, From<?, ?> from) {
             RsqlComparison comparison = new RsqlComparison(node, path, dialect, criteriaBuilder, query, from);
             try {
-                return predicate.toPredicate(comparison);
+                Predicate matching = predicate.toPredicate(comparison);
+                return elementRequired ? criteriaBuilder.and(matching, hasElement(comparison)) : matching;
             } catch (PersistenceException e) {
                 // What the persistence provider raises for a comparison it cannot build, such as the lowering of a
                 // string it does not hold as text, a large object or a number behind a converter, whatever the
                 // argument: nothing here has reached the database yet, so that a refusal can only be the filter
                 throw comparison.unsupported(e);
             }
+        }
+
+        /**
+         * Builds the predicate telling whether the compared property is read from an element of the last collection it is
+         * reached through, rather than from none where Hibernate left joins that collection.
+         *
+         * @param comparison The comparison to the property
+         * @return The corresponding predicate
+         */
+        private static Predicate hasElement(RsqlComparison comparison) {
+            Path<?> path = comparison.parent();
+            while (!(path instanceof PluralJoin<?, ?, ?> element)) {
+                path = path.getParentPath();
+            }
+            return isPresent(comparison.criteriaBuilder(), comparison.query(), element);
+        }
+
+        /**
+         * Builds the predicate telling whether a left joined element exists. An entity is looked up, a join table still
+         * holding the key of a deleted one, and treated as what it is, since Hibernate otherwise takes its identifier for
+         * what the join table refers to, which may be another unique column.
+         *
+         * @param <T>             The type of the element
+         * @param criteriaBuilder The builder to create the predicate with
+         * @param query           The query the predicate belongs to
+         * @param join            The join of the element
+         * @return The corresponding predicate
+         */
+        private static <T> Predicate isPresent(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, PluralJoin<?, ?, T> join) {
+            // Treated as a path, Hibernate taking any join it is asked to treat for the one of an association
+            Path<T> element = join;
+            return join.getModel().getElementType() instanceof EntityType<T> type
+                    ? exists(criteriaBuilder, query, matching -> criteriaBuilder.equal(matching.from(type), criteriaBuilder.treat(element, type.getJavaType())))
+                    // Negated within a conjunction, since Hibernate otherwise asks each column of an embeddable for a value
+                    : criteriaBuilder.not(criteriaBuilder.and(criteriaBuilder.isNull(element)));
         }
 
         private static From<?, ?> correlate(Subquery<?> subquery, From<?, ?> from) {
