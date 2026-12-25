@@ -122,11 +122,11 @@ attribute of the entity is reachable as is, nested and collection properties inc
 
 A selector is then resolved against the metamodel, attribute by attribute, and each of them is navigated as its
 kind requires: an association is joined, a collection has its elements compared one by one, and an embeddable is
-read on the spot, or joined when an association behind it has to be. A selector therefore reaches as deep as the
-model goes, such as `notes.coffee.roaster.name` through a collection and two associations, or `cupping.cuppedBy.name`
-through an embeddable, and every attribute of the elements of a collection is named on the elements themselves, such
-as the `blend.share` of a blend component. A selector naming an attribute the entity does not have, or reaching
-through an attribute that has none, such as `name.origin`, is rejected.
+read on the spot, or joined when an association behind it has to be. A selector therefore reaches up to 10 attributes
+deep into the model, such as `notes.coffee.roaster.name` through a collection and two associations, or
+`cupping.cuppedBy.name` through an embeddable, and every attribute of the elements of a collection is named on the
+elements themselves, such as the `blend.share` of a blend component. A selector naming an attribute the entity does
+not have, or reaching through an attribute that has none, such as `name.origin`, is rejected.
 
 An association or an embeddable named as the last attribute of a selector is compared as a whole, which only the
 `null` argument and the null operators do: `roaster==null` matches the entities having no roaster and
@@ -174,13 +174,19 @@ The `null` literal, whatever its case, stands for the absence of a value rather 
 
 An RSQL query is translated into a `Criteria` of the base library, which the repository applies exactly as one
 written by hand: a cursor query checks its ordering keys the same way, refusing a nullable one before the first page
-is read. Each comparison reaching through an association or a collection, such as `notes.flavour==Citrus`, is
-evaluated in a correlated `exists` subquery of its own rather than joined by the query itself. An entity with several
-matching children is therefore returned and counted once, without the `distinct` PostgreSQL and Oracle refuse to
-order on a joined attribute, and an entity with no associated row still matches the other alternatives of an OR,
-such as `roaster.name=="Kaldi Roasting",origin==Ethiopia` for a coffee from Ethiopia having no roaster. Each
-comparison is evaluated in a subquery of its own, so that two of them reaching through the same collection are
-satisfied by two different elements, as `notes.flavour==Citrus;notes.flavour==Floral` is by a coffee having both.
+is read. A search or a count left joins each association once, however many comparisons reach through it, so that an
+entity with no associated row still matches the other alternatives of an OR, such as
+`roaster.name=="Kaldi Roasting",origin==Ethiopia` for a coffee from Ethiopia having no roaster.
+
+A collection, such as the one of `notes.flavour==Citrus`, is looked up in a correlated `exists` subquery rather than
+joined by the query itself. An entity with several matching children is therefore returned and counted once, without
+the `distinct` PostgreSQL and Oracle refuse to order on a joined attribute. Each comparison has a subquery of its own,
+so that two of them reaching through the same collection are satisfied by two different elements, as
+`notes.flavour==Citrus;notes.flavour==Floral` is by a coffee having both. An association leading to a single
+collection, as in `roaster.coffees.origin==Panama`, is joined in that subquery too: all the coffees of a roaster lead
+to the same collection, which would otherwise be read again for each of them until a page is full. Next to an
+alternative reaching through a collection, the other ones of an OR have their associations joined in a subquery as
+well, which a database can evaluate along with that of the collection.
 
 ### Refused as a bad request
 
@@ -191,6 +197,9 @@ wrong result.
 
 - **A selector that is not searchable**, that names an attribute the entity does not have, or that reaches through
   an attribute having none, such as `name.origin`.
+- **A selector nested over more than 10 attributes**, as a sort refuses one: associations leading back to the entity,
+  as in `roaster.coffees.roaster.coffees.name`, would otherwise let a consumer repeat them until the joins of a few
+  kilobytes of selector exhaust the memory of the application.
 - **An operator the dialect does not hold**, which its parser refuses while the query is parsed.
 - **An argument its property cannot be read as**, such as `strength==strong`, `organic==yes`, which would otherwise
   be read as `false`, `roast==light`, a constant being named as it is declared, or an argument of a type no value is
@@ -203,6 +212,13 @@ wrong result.
   the nanoseconds of a `long` is refused for the same reason.
 - **A comparison ordering a property nothing orders**, such as `roaster=gt=null` on an association.
 - **A collection of entities or embeddables compared as a whole**, `null` included, such as `roaster.coffees==null`.
+- **An expression naming more than 100 attributes**, unless the dialect allows another number of them, since a few
+  kilobytes are enough to send thousands of comparisons. An attribute counts one, and four times as much for each
+  collection its selector goes through before it: `roaster.name==Kaldi` counts 2 and `notes.flavour==Citrus` 5, as does
+  `certifications==Organic`, whose elements are compared. A comparison counts once however many arguments it has, so
+  that `origin=in=(Ethiopia,Panama)` counts 1 where `origin==Ethiopia,origin==Panama` counts 2. An association compared
+  as a whole, such as `notes.coffee==null`, and an operator of your own count four times as much once they reach
+  through something.
 - **An expression nesting its parentheses deeper than `RsqlDialect.MAX_NESTING_DEPTH`** levels, refused
   before the parser recurses into them, since a few kilobytes of parentheses are otherwise enough to overflow the
   stack of the parser, of the translation and of the persistence provider alike.
@@ -231,11 +247,16 @@ public PaginationResult<CoffeeEntity> searchFromOrigin(String origin, String rsq
 }
 ```
 
+These criteria can restrict any query, a deletion or one taking a lock included, since they join nothing on it: the
+comparisons reaching through an association are evaluated in an `exists` subquery as well, a single one for those
+combined by the same operator.
+
 ## Extending the dialect
 
 `RsqlDialect` is the RSQL a repository accepts: the comparison operators its queries may use, the predicate each of
-them builds and how the arguments of a comparison are read. It is immutable, each `with` method returning a new one,
-and `rsqlDialect()` is the hook handing it over to the parsing and the translation of every query:
+them builds, how the arguments of a comparison are read and how many attributes a query may name. It is immutable,
+each `with` method returning a new one, and `rsqlDialect()` is the hook handing it over to the parsing and the
+translation of every query:
 
 ```java
 private static final ComparisonOperator LIKE = new ComparisonOperator("=like=", Arity.nary(1));
@@ -247,7 +268,9 @@ private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT
         // A value type of the application, which no valueOf(String) reads
         .withArgumentType(Money.class, Money::parse)
         // An operator the API consumers are not offered
-        .withoutOperator(RSQLOperators.NOT_IN);
+        .withoutOperator(RSQLOperators.NOT_IN)
+        // The number of attributes a query may name, 100 by default
+        .withMaxAttributes(20);
 
 @Override
 protected RsqlDialect rsqlDialect() {
@@ -259,8 +282,10 @@ The `RsqlComparison` a `ComparisonPredicate` is given holds everything the predi
 builder, the query the predicate belongs to, the path of the compared property, its type, the arguments as the
 consumer sent them and the values they are read as. The property is navigated and the arguments are read on demand,
 so that an operator comparing something else, such as the size of the collection its `parent()` and `attribute()`
-name, is free to do so. Building a `like` through `pattern(String)` keeps the limit on the wildcards a pattern may
-hold, and `unsupported()` refuses a comparison as the bad request it is.
+name, is free to do so. Once it reaches through an association or a collection, a comparison of your own operator is
+evaluated in a subquery it shares with no other one, so that whatever it joins restricts nothing else. Building a
+`like` through `pattern(String)` keeps the limit on the wildcards a pattern may hold, and `unsupported()` refuses a
+comparison as the bad request it is.
 
 The parser of the dialect accepts exactly its operators, so that one it does not know is refused while the query is
 parsed. Registering an argument type leaves the reading of every other one untouched, along with the checks applying
@@ -284,6 +309,10 @@ CriteriaQuery<CoffeeEntity> query = criteriaBuilder.createQuery(CoffeeEntity.cla
 Root<CoffeeEntity> root = query.from(CoffeeEntity.class);
 query.where(filter.toPredicate(criteriaBuilder, query, root));
 ```
+
+A query which neither takes a lock nor updates or deletes anything can be restricted with `toJoinedPredicate`
+instead. It matches the very same entities, but left joins the associations on that root, as a search or a count of a
+repository does, rather than reading the entity again in a subquery.
 
 Pass a dialect and the resolution of the selectors into entity attribute paths to the five argument overload, which
 is what `AbstractRsqlRepository` does with the searchable properties of a repository. A resolution refuses a

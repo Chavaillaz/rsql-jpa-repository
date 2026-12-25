@@ -4,17 +4,18 @@
  * <p>
  * {@link com.chavaillaz.jakarta.persistence.rsql.RsqlFilter} is the whole of it: it resolves a parsed query
  * against the metamodel of an entity and builds the predicate of that query on whichever root it is given,
- * evaluating each comparison reaching through an association or a collection in a correlated {@code exists}
- * subquery of its own. A selector reaches as deep as the model goes, each attribute being navigated as its kind
- * requires, and a malformed filter is refused as the {@link java.lang.IllegalArgumentException} an API consumer is
- * answered a {@code 400 Bad Request} to, never as a failed statement or a silently wrong result.
+ * evaluating the comparisons reaching through an association or a collection in correlated {@code exists}
+ * subqueries, or joining the associations on that root where the query allows it. A selector reaches up to 10
+ * attributes deep into the model, each of them being navigated as its kind requires, and a malformed filter is
+ * refused as the {@link java.lang.IllegalArgumentException} an API consumer is answered a {@code 400 Bad Request} to,
+ * never as a failed statement or a silently wrong result.
  * <p>
  * {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect} is the RSQL a filter is written in: the comparison
  * operators it may use, the {@link com.chavaillaz.jakarta.persistence.rsql.ComparisonPredicate predicate} each of
- * them builds from the {@link com.chavaillaz.jakarta.persistence.rsql.RsqlComparison comparison} it is given, and
- * the {@link com.chavaillaz.jakarta.persistence.rsql.ArgumentParser parser} reading the arguments. It also parses
- * the queries, guarding the stack of the RSQL parser, and is where an operator or an argument type of an
- * application is registered.
+ * them builds from the {@link com.chavaillaz.jakarta.persistence.rsql.RsqlComparison comparison} it is given, the
+ * {@link com.chavaillaz.jakarta.persistence.rsql.ArgumentParser parser} reading the arguments, and how many
+ * attributes a query may name. It also parses the queries, guarding the stack of the RSQL parser, and is where an
+ * operator or an argument type of an application is registered.
  * <p>
  * The {@code rsql-jpa-repository} artifact ships the
  * {@link com.chavaillaz.jakarta.persistence.repository.rsql.RsqlRepository repositories} built on top of this

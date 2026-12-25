@@ -88,7 +88,7 @@ public class RsqlQueries<E> {
 
     /**
      * Translates an RSQL query into criteria, its selectors being resolved on the spot and its predicate being
-     * built on whichever root a query applies the criteria to.
+     * built on whichever root a query applies the criteria to, without joining anything on it.
      * <p>
      * A selector is resolved against the searchable properties of the repository and then against the metamodel,
      * and the operator of every comparison is looked up in the dialect, so that a malformed filter is refused as
@@ -100,8 +100,9 @@ public class RsqlQueries<E> {
      * @param rsqlNode The parsed RSQL query
      * @param dialect  The dialect the operators of the query are translated with
      * @return The corresponding criteria
-     * @throws IllegalArgumentException if the query uses an operator the dialect does not hold, or refers to a
-     *                                  property that is neither searchable nor one the entities can be filtered on
+     * @throws IllegalArgumentException if the query uses an operator the dialect does not hold, names more
+     *                                  attributes than it allows, or refers to a property that is neither
+     *                                  searchable nor one the entities can be filtered on
      * @see RsqlFilter#of(Node, Class, jakarta.persistence.metamodel.Metamodel, RsqlDialect, java.util.function.UnaryOperator)
      */
     public Criteria<E> toCriteria(RepositoryContext<E> context, Node rsqlNode, RsqlDialect dialect) {
@@ -112,8 +113,7 @@ public class RsqlQueries<E> {
                 dialect,
                 selector -> ordering.resolveProperty(context, selector));
 
-        // Criteria build their predicate on the very same arguments as a filter
-        return filter::toPredicate;
+        return new RsqlCriteria<>(filter);
     }
 
 }

@@ -51,11 +51,11 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
 
     /**
      * Gets the RSQL the API consumers of this repository write their filters in: the comparison operators the
-     * queries may use, the predicate each of them builds and how the arguments of a comparison are read,
-     * {@link RsqlDialect#DEFAULT} by default.
+     * queries may use, the predicate each of them builds, how the arguments of a comparison are read and how many
+     * attributes a query may name, {@link RsqlDialect#DEFAULT} by default.
      * <p>
-     * Override to support an operator or an argument type of its own, holding the dialect in a constant since it
-     * is immutable:
+     * Override to support an operator or an argument type of its own, or to allow another number of attributes,
+     * holding the dialect in a constant since it is immutable:
      * <pre>{@code
      * @Override
      * protected RsqlDialect rsqlDialect() {
@@ -74,7 +74,7 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
         if (isBlank(rsql)) {
             return findAll(pageable);
         }
-        return queries().search(context(), null, toCriteria(parse(rsql)), pageable);
+        return queries().search(context(), null, toJoinedCriteria(parse(rsql)), pageable);
     }
 
     @Override
@@ -82,7 +82,7 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
         if (isBlank(rsql)) {
             return findAll(cursor);
         }
-        return queries().scroll(context(), null, toCriteria(parse(rsql)), cursor);
+        return queries().scroll(context(), null, toJoinedCriteria(parse(rsql)), cursor);
     }
 
     @Override
@@ -101,7 +101,19 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
      * @throws IllegalArgumentException if the query is one the entities cannot be filtered with
      */
     protected long count(Node rsqlNode) {
-        return queries().count(context(), null, toCriteria(rsqlNode));
+        return queries().count(context(), null, toJoinedCriteria(rsqlNode));
+    }
+
+    /**
+     * Translates an RSQL query for a search or a count of this repository, which selects or counts nothing but the
+     * matching entities without any lock, so that the associations of the query are joined on it.
+     *
+     * @param rsqlNode The parsed RSQL query
+     * @return The corresponding criteria, the ones of a repository translating the query itself as they are
+     */
+    private Criteria<E> toJoinedCriteria(Node rsqlNode) {
+        Criteria<E> criteria = toCriteria(rsqlNode);
+        return criteria instanceof RsqlCriteria<E> rsqlCriteria ? rsqlCriteria.joined() : criteria;
     }
 
     /**
@@ -125,11 +137,15 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
     /**
      * Translates an RSQL query into criteria, which a repository method can also combine with a restriction or
      * criteria of its own, such as {@code search(restriction, toCriteria(parse(rsql)), pageable)}.
+     * <p>
+     * The criteria join nothing on the query they restrict, which can therefore take a lock or delete the entities.
+     * A search or a count of this repository does neither, and joins the associations of the RSQL query instead.
      *
      * @param rsqlNode The parsed RSQL query
      * @return The corresponding criteria
      * @throws IllegalArgumentException if the query refers to a property that is neither searchable nor one the
-     *                                  entities can be filtered on, or uses an operator the dialect does not hold
+     *                                  entities can be filtered on, uses an operator the dialect does not hold, or
+     *                                  names more attributes than it allows
      * @see RsqlQueries#toCriteria(com.chavaillaz.jakarta.persistence.repository.RepositoryContext, Node, RsqlDialect)
      */
     protected Criteria<E> toCriteria(Node rsqlNode) {

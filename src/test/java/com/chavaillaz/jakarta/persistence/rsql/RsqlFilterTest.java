@@ -6,15 +6,23 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.HARR
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDAMO;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
+import static jakarta.persistence.criteria.JoinType.LEFT;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
+import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaDelete;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.CriteriaUpdate;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Root;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.RSQLParserException;
@@ -85,6 +93,80 @@ class RsqlFilterTest extends HibernateTest {
     void evaluatesACollectionInASubquery() {
         assertThat(names("notes.flavour==Citrus;notes.flavour==Floral")).containsExactly(YIRGACHEFFE);
         assertThat(names("cupping.cuppedBy.name==\"Moka Brothers\"")).containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+    }
+
+    private static <E> RsqlFilter<E> filter(EntityManager entityManager, Class<E> entityType, String rsql) {
+        return RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), entityType, entityManager.getMetamodel());
+    }
+
+    @Test
+    @DisplayName("restricts a bulk update and a bulk deletion, neither of which joins anything")
+    void restrictsABulkStatement() {
+        String rsql = "coffee.roaster.name==\"Moka Brothers\";coffee.roaster.coffees.notes.flavour==Nutty";
+        recordStatements();
+
+        int updated = inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaUpdate<TastingNoteEntity> update = criteriaBuilder.createCriteriaUpdate(TastingNoteEntity.class);
+            Root<TastingNoteEntity> root = update.from(TastingNoteEntity.class);
+            update.set("flavour", "Smoky").where(filter(entityManager, TastingNoteEntity.class, rsql).toPredicate(criteriaBuilder, update, root));
+            return entityManager.createQuery(update).executeUpdate();
+        });
+
+        int deleted = inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaDelete<TastingNoteEntity> delete = criteriaBuilder.createCriteriaDelete(TastingNoteEntity.class);
+            Root<TastingNoteEntity> root = delete.from(TastingNoteEntity.class);
+            delete.where(filter(entityManager, TastingNoteEntity.class, "coffee.roaster.coffees.notes.flavour==Smoky").toPredicate(criteriaBuilder, delete, root));
+            return entityManager.createQuery(delete).executeUpdate();
+        });
+
+        assertThat(updated).as("the notes of the coffees of Moka Brothers, one of which is nutty").isEqualTo(5);
+        assertThat(deleted).as("the notes of a roaster having a smoky one, which are the same").isEqualTo(5);
+        assertThat(statements())
+                .hasSize(2)
+                .allSatisfy(sql -> assertThat(substringBefore(sql, "exists")).doesNotContain(" join "));
+    }
+
+    /**
+     * Selects the coffees matching the given query, ordered by name, on a root the application joins as well.
+     */
+    private List<String> joinedNames(String rsql, BiConsumer<CriteriaBuilder, Root<CoffeeEntity>> joins) {
+        return inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaQuery<CoffeeEntity> query = criteriaBuilder.createQuery(CoffeeEntity.class);
+            Root<CoffeeEntity> root = query.from(CoffeeEntity.class);
+            joins.accept(criteriaBuilder, root);
+            query.where(filter(entityManager, CoffeeEntity.class, rsql).toJoinedPredicate(criteriaBuilder, query, root))
+                    .orderBy(criteriaBuilder.asc(root.get("name")));
+
+            recordStatements();
+            return namesOf(entityManager.createQuery(query).getResultList());
+        });
+    }
+
+    @Test
+    @DisplayName("joins an association once on a root allowing it, whatever reaches through it")
+    void joinsAnAssociationOnTheRoot() {
+        assertThat(joinedNames("roaster.name==Kaldi*,roaster.country==Nowhere", (criteriaBuilder, root) -> { }))
+                .containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+
+        assertThat(statements()).singleElement(STRING)
+                .doesNotContain("exists")
+                .containsOnlyOnce(" roaster ");
+    }
+
+    @Test
+    @DisplayName("reuses no join of the application, which may leave out the associations a comparison is about")
+    void reusesNoJoinOfTheApplication() {
+        assertThat(joinedNames("roaster.name==Kaldi*", (criteriaBuilder, root) -> {
+            Join<CoffeeEntity, RoasterEntity> roaster = root.join("roaster", LEFT);
+            roaster.on(criteriaBuilder.equal(roaster.get("name"), "Moka Brothers"));
+        })).containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+
+        assertThat(joinedNames("roaster.name==Kaldi*", (criteriaBuilder, root) -> root.join("roaster")))
+                .containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+        assertThat(statements()).singleElement(STRING).containsSubsequence(" roaster ", " roaster ");
     }
 
     @Test

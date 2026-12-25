@@ -10,12 +10,18 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDA
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coffee;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
+import static java.util.Collections.nCopies;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Order;
 import jakarta.persistence.criteria.Root;
 import java.sql.Time;
@@ -25,12 +31,14 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 import cz.jirutka.rsql.parser.RSQLParserException;
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import cz.jirutka.rsql.parser.ast.RSQLOperators;
+import org.hibernate.Version;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -54,6 +62,7 @@ import com.chavaillaz.jakarta.persistence.repository.example.Coffees;
 import com.chavaillaz.jakarta.persistence.repository.example.Roast;
 import com.chavaillaz.jakarta.persistence.repository.example.RoasterEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.TastingNoteEntity;
+import com.chavaillaz.jakarta.persistence.rsql.ArgumentParser;
 import com.chavaillaz.jakarta.persistence.rsql.RsqlComparison;
 import com.chavaillaz.jakarta.persistence.rsql.RsqlDialect;
 
@@ -156,8 +165,8 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     /**
-     * Each comparison gets a subquery of its own, where its join only restricts that very comparison, so that two
-     * of them reaching through the same collection are satisfied by two different elements.
+     * Each comparison looks a collection up in a subquery of its own, where its join only restricts that very
+     * comparison, so that two of them reaching through the same collection are satisfied by two different elements.
      */
     @Test
     @DisplayName("satisfies two comparisons on the same collection with two different elements")
@@ -165,6 +174,105 @@ class RsqlQueriesTest extends HibernateTest {
         assertThat(names("notes.flavour==Citrus;notes.flavour==Floral"))
                 .as("Yirgacheffe is the only coffee having both notes")
                 .containsExactly(YIRGACHEFFE);
+    }
+
+    /**
+     * A comparison takes a few characters to send, whereas each subquery reads the coffees and their roasters once
+     * more, and is one more for the database to plan.
+     */
+    @Test
+    @DisplayName("evaluates the comparisons joined by the same operator in a single subquery, joining each association once")
+    void sharesASubquery() {
+        assertThat(count("roaster.name==\"Moka Brothers\",(strength=gt=9,roaster.country==Ethiopia),roaster.name==Nobody")).isEqualTo(7);
+
+        assertThat(statements()).singleElement(STRING)
+                .containsOnlyOnce("exists")
+                .containsOnlyOnce(" roaster ")
+                .as("the conditions in the order of the query").containsSubsequence("exists", "strength");
+    }
+
+    /**
+     * All the coffees of a roaster lead to the same collection, which PostgreSQL would read again for each of them to
+     * fill a page if it looked it up from the shared join of that roaster.
+     */
+    @Test
+    @DisplayName("joins the collection of an association in a subquery of its own")
+    void joinsTheCollectionOfAnAssociation() {
+        assertThat(count("strength=gt=1;roaster.coffees.origin==Panama")).isEqualTo(4);
+        assertThat(statements()).singleElement(STRING)
+                .containsOnlyOnce("exists")
+                .containsSubsequence("exists", " join roaster ", " join coffee ");
+    }
+
+    /**
+     * Oracle joins the subqueries of the alternatives of an OR at once as long as each of them is about the coffee
+     * itself, and otherwise runs them for each coffee it reads.
+     */
+    @Test
+    @DisplayName("looks up the collection of each alternative of an OR in a subquery reading the coffees on its own")
+    void looksUpEachAlternativeOnItsOwn() {
+        assertThat(count("notes.flavour==Jasmine,certifications==Fairtrade,roaster.name==Nobody")).isEqualTo(3);
+
+        assertThat(statements()).singleElement(STRING)
+                .containsSubsequence("exists", " coffee ", " or exists", " coffee ", " or exists", " coffee ", " join roaster ");
+    }
+
+    /**
+     * Joined next to each other, the coffees of a roaster would each come with every note of theirs, which would
+     * all be read again for each coffee of that roaster.
+     */
+    @Test
+    @DisplayName("looks a collection behind another one up in a subquery of the latter, rather than joining both")
+    void nestsTheSubqueriesOfTheCollections() {
+        assumeThat(Version.getVersionString()).as("a version able to run such a query again").doesNotStartWith("7.1.");
+
+        assertThat(count("roaster.coffees.notes.flavour==Jasmine")).isEqualTo(4);
+
+        assertThat(statements()).singleElement(STRING)
+                .containsSubsequence("exists", " roaster ", "exists", " coffee ", "exists", " tasting_note ");
+    }
+
+    /**
+     * Hibernate looks for the plan of a query among those of the queries it already ran, comparing it to them, which
+     * its version 7.1 fails to do once a subquery starts from a join of another one.
+     */
+    @Test
+    @DisplayName("runs the same query twice when it looks a collection up behind an association")
+    void runsAQueryAgain() {
+        String rsql = "roaster.coffees.notes.flavour==Jasmine";
+
+        assertThat(names(rsql)).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA, KONA);
+        assertThat(names(rsql)).as("the same query again").containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA, KONA);
+    }
+
+    /**
+     * The associations are left joined where several comparisons reach through them, which reads the name and the
+     * country of a missing roaster as null.
+     */
+    @Test
+    @DisplayName("matches nothing behind an association the entity does not have, not even null, but another alternative")
+    void matchesNothingBehindAMissingAssociation() {
+        persist(coffee("Xigera"));
+
+        assertThat(count("roaster.name==null,roaster.country=null=")).isZero();
+        assertThat(count("roaster.name=out=();roaster.country=out=(Panama)")).as("every coffee but Xigera").isEqualTo(7);
+        assertThat(names("roaster.name==null,roaster.country==Panama,name==Xigera")).containsExactly("Xigera");
+    }
+
+    /**
+     * Hibernate locks the entities of a query holding an outer join in a further statement, which does not check again
+     * that they still match, so that two workers could claim the same one.
+     */
+    @Test
+    @DisplayName("joins nothing on a query taking a lock")
+    void joinsNothingOnALockedQuery() {
+        Optional<CoffeeEntity> claimed = withCriteria("roaster.name==\"Moka Brothers\",roaster.name==Nobody", (context, criteria) ->
+                queries().first(context, null, criteria, Sort.NONE, LockModeType.PESSIMISTIC_WRITE));
+
+        assertThat(claimed).map(CoffeeEntity::getName).contains(BLUE_MOUNTAIN);
+        assertThat(statements())
+                .isNotEmpty()
+                .allSatisfy(sql -> assertThat(substringBefore(sql, "exists")).doesNotContain(" join "));
     }
 
     @Test
@@ -225,7 +333,7 @@ class RsqlQueriesTest extends HibernateTest {
             "roaster.coffees.notes.flavour==Jasmine          : 4",
             "notes.coffee.roaster.coffees.notes.flavour==Nutty : 4",
     })
-    @DisplayName("filters through a selector of any depth")
+    @DisplayName("filters through a selector of any allowed depth")
     void filtersThroughAnyDepth(String rsql, long expected) {
         assertThat(count(rsql)).isEqualTo(expected);
         assertThat(search(rsql).items()).hasSize((int) expected);
@@ -320,6 +428,31 @@ class RsqlQueriesTest extends HibernateTest {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> count(selector + "==Kaldi"))
                 .withMessage("Cannot filter on unknown property " + selector);
+    }
+
+    /**
+     * The roaster of a coffee leads back to its coffees, so that a consumer can repeat the two for as long as a
+     * query parameter goes, each time joining both tables once more.
+     */
+    @Test
+    @DisplayName("rejects a selector nested deeper than a join chain may go, before navigating any of its attributes")
+    void rejectsATooDeeplyNestedSelector() {
+        String roundTrip = "roaster.coffees.";
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withMaxAttributes(Integer.MAX_VALUE);
+
+        assertThat(countWith(dialect, roundTrip.repeat(4) + "roaster.name==\"Kaldi Roasting\"")).as("10 attributes").isEqualTo(3);
+        assertThatIllegalArgumentException()
+                .as("11 attributes")
+                .isThrownBy(() -> count(roundTrip.repeat(5) + "name==" + GEISHA))
+                .withMessage("Cannot filter on property %sname: nested over more than 10 attributes", roundTrip.repeat(5));
+        assertThatIllegalArgumentException()
+                .as("16 KB exhausted the heap, before any statement was issued")
+                .isThrownBy(() -> count(roundTrip.repeat(1000) + "name==" + GEISHA))
+                .withMessage("Cannot filter on property %s...: nested over more than 10 attributes", roundTrip.repeat(7).substring(0, 97));
+        assertThatIllegalArgumentException()
+                .as("whether or not the attributes exist, none of them being looked up")
+                .isThrownBy(() -> count("father.".repeat(10) + "name==" + GEISHA))
+                .withMessageEndingWith("nested over more than 10 attributes");
     }
 
     /**
@@ -590,6 +723,42 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     @Test
+    @DisplayName("navigates a property no further than an operator of its own asks for")
+    void navigatesOnDemand() {
+        persist(coffee("Xigera"));
+
+        ComparisonOperator size = new ComparisonOperator("=size=", Arity.nary(1));
+        ComparisonOperator any = new ComparisonOperator("=any=", Arity.nary(0));
+        RsqlDialect dialect = RsqlDialect.DEFAULT
+                .withOperator(size, comparison -> comparison.criteriaBuilder().equal(
+                        comparison.criteriaBuilder().size(comparison.parent().get("notes")),
+                        comparison.parse(comparison.arguments().get(0), Integer.class)))
+                .withOperator(any, comparison -> comparison.criteriaBuilder().conjunction());
+
+        assertThat(countWith(dialect, "notes=size=0")).as("Xigera has no note, which is a size too").isOne();
+        assertThat(countWith(dialect, "roaster.coffees.notes=size=2")).as("each roaster roasts a coffee having two").isEqualTo(7);
+        assertThat(countWith(dialect, "roaster.name=any=;roaster.coffees.notes.flavour=any="))
+                .as("Xigera has no roaster, which nothing asks for")
+                .isEqualTo(8);
+    }
+
+    @Test
+    @DisplayName("keeps the joins of an operator of its own from restricting the other comparisons")
+    void isolatesTheJoinsOfACustomOperator() {
+        RoasterEntity newcomer = roaster("Blue Bottle", "Japan");
+        persist(newcomer, coffee("Xigera").cupped(newcomer, 90));
+
+        ComparisonOperator roasts = new ComparisonOperator("=roasts=", Arity.nary(1));
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withOperator(roasts, comparison -> comparison.criteriaBuilder()
+                .equal(((From<?, ?>) comparison.parent()).join("coffees").get("name"), comparison.arguments().get(0)));
+
+        assertThat(countWith(dialect, "cupping.cuppedBy.name=roasts=Geisha")).as("the ones Moka Brothers cupped").isEqualTo(3);
+        assertThat(countWith(dialect, "cupping.cuppedBy.name=roasts=Geisha,cupping.cuppedBy.country==Japan"))
+                .as("Xigera was cupped by a roaster having no coffee to join")
+                .isEqualTo(4);
+    }
+
+    @Test
     @DisplayName("reads the arguments of a type of its own with the parser the dialect registers")
     void readsACustomArgumentType() {
         RsqlDialect dialect = RsqlDialect.DEFAULT.withArgumentType(Roast.class, argument -> Roast.valueOf(argument.toUpperCase(Locale.ROOT)));
@@ -648,6 +817,52 @@ class RsqlQueriesTest extends HibernateTest {
                 .isThrownBy(() -> countWith(dialect, "strength=in=(5)"))
                 .withMessage("Cannot filter on property strength with argument '5', read as no value at all");
         assertThat(count("strength==null")).as("where the null literal is still read as nothing").isZero();
+    }
+
+    /**
+     * A comparison takes a few characters to send, and the more collections it goes through, the more a database may
+     * have to read for each entity it filters.
+     */
+    @ParameterizedTest(name = "{0} counts {1}")
+    @CsvSource(delimiter = ':', value = {
+            "strength=gt=1                         : 1",
+            "roaster.name==\"Moka Brothers\"       : 2",
+            "notes.flavour=in=(Citrus,Floral)      : 5",
+            "certifications==Organic               : 5",
+            "roaster.coffees.notes.flavour==Citrus : 22",
+            "notes.coffee==null                    : 20"
+    })
+    @DisplayName("rejects a query naming more than 100 attributes, one counting four times as much for each collection before it")
+    void rejectsTooManyAttributes(String comparison, int attributes) {
+        int allowed = 100 / attributes;
+        String rsql = String.join(",", nCopies(allowed, comparison));
+
+        assertThat(count(rsql)).as("%d comparisons", allowed).isEqualTo(count(comparison));
+        assertThatIllegalArgumentException()
+                .as("a further one, wherever it is nested")
+                .isThrownBy(() -> withCriteria("(" + rsql + ");" + comparison, (context, criteria) -> criteria))
+                .withMessage("Cannot filter with an RSQL query naming %d attributes rather than 100 at most, "
+                        + "one counting 4 times as much for each collection before it", (allowed + 1) * attributes);
+    }
+
+    @Test
+    @DisplayName("allows as many attributes as its dialect sets, whatever else that dialect changes")
+    void allowsTheAttributesOfTheDialect() {
+        ComparisonOperator exactly = new ComparisonOperator("=exactly=", Arity.nary(1));
+        String rsql = "origin==" + ETHIOPIA + ";roaster.name=exactly=\"Kaldi Roasting\"";
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withMaxAttributes(8)
+                .withOperator(exactly, comparison -> comparison.criteriaBuilder().equal(comparison.path(), comparison.value()))
+                .withoutOperator(RSQLOperators.NOT_IN)
+                .withArgumentParser(ArgumentParser.DEFAULT);
+
+        assertThat(countWith(dialect.withMaxAttributes(9), rsql)).as("2 attributes counting four times as much for an operator of its own").isEqualTo(3);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> countWith(dialect, rsql))
+                .withMessageStartingWith("Cannot filter with an RSQL query naming 9 attributes rather than 8 at most");
+        assertThatIllegalArgumentException()
+                .as("no query could be sent at all")
+                .isThrownBy(() -> dialect.withMaxAttributes(0))
+                .withMessage("Cannot limit an RSQL query to 0 attributes");
     }
 
     @Test

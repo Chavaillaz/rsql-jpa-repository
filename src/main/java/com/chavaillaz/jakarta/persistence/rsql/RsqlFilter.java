@@ -1,38 +1,61 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
+import static com.chavaillaz.jakarta.persistence.rsql.PropertyPath.COLLECTION_FACTOR;
+
 import jakarta.persistence.PersistenceException;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.From;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.persistence.metamodel.Metamodel;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import cz.jirutka.rsql.parser.ast.AndNode;
 import cz.jirutka.rsql.parser.ast.ComparisonNode;
 import cz.jirutka.rsql.parser.ast.LogicalNode;
-import cz.jirutka.rsql.parser.ast.NoArgRSQLVisitorAdapter;
 import cz.jirutka.rsql.parser.ast.Node;
 import cz.jirutka.rsql.parser.ast.OrNode;
+import cz.jirutka.rsql.parser.ast.RSQLVisitor;
+import org.hibernate.query.criteria.JpaTreatedPath;
 
 /**
  * An RSQL query resolved against the model of an entity, ready to build its predicate on whichever root a query
  * hands over, as often as it hands one over.
  * <p>
  * Everything a malformed filter is refused for is refused while the query is resolved, before any predicate is
- * built: an operator the {@link RsqlDialect dialect} does not hold, and a selector that names no attribute of the
- * entity or that reaches through an attribute having none. The arguments are read and the properties are navigated
- * while a predicate is built, which happens before any statement is issued.
+ * built: an operator the {@link RsqlDialect dialect} does not hold, a selector that names no attribute of the entity,
+ * that reaches through an attribute having none or that is nested over more than 10 attributes, and more attributes
+ * than the dialect allows. The arguments are read and the properties are navigated while a predicate is built, which
+ * happens before any statement is issued.
  * <p>
- * A comparison reaching through an association or a collection is evaluated in a correlated {@code exists}
- * subquery of its own: an association is joined with an inner join, and a collection has its elements compared one
- * by one, both of which would otherwise drop the entities having no associated row before any predicate is
- * evaluated, keeping them from matching another alternative of an OR, and repeat an entity once per matching
- * element. Within the subquery, the join only restricts that very comparison, so that two comparisons reaching
- * through the same collection are satisfied by two different elements.
+ * The comparisons reaching through an association or a collection are evaluated in a correlated {@code exists}
+ * subquery, a join of the query itself dropping the entities having no associated row, or repeating an entity once
+ * per matching element. Those combined by the same operator share a subquery, which reads the entity once and left
+ * joins each association once, however many of them reach through it: an entity having no such association matches
+ * none of them, but still another alternative of an OR. A collection is looked up in a further subquery, one for each
+ * comparison, so that two comparisons reaching through the same collection are satisfied by two different elements,
+ * and one for each collection a selector goes through, inside that of the collection before it, whose elements would
+ * otherwise be multiplied.
+ * <p>
+ * A comparison to an association as a whole, or whose operator is not one of {@link RsqlDialect#DEFAULT}, is
+ * evaluated in a subquery of its own once it reaches through something: either may join more than what it reaches
+ * through, which must not restrict the other comparisons. So is one going from an association to a collection, and
+ * to no further one: every entity having that association shares the elements, which are joined there rather than
+ * looked up again for each of these entities until a page is full. So is any comparison leading to a collection
+ * within an alternative of an OR, or to a softly deleted one.
+ * <p>
+ * The associations can also be joined on the very root of a query that allows it, as a search or a count does, see
+ * {@link #toJoinedPredicate(CriteriaBuilder, CommonAbstractCriteria, Root)}.
  * <p>
  * A filter is immutable and holds nothing of a query, so that it can be built once per expression and applied to
  * any root of the entity it was resolved for:
@@ -51,9 +74,9 @@ public final class RsqlFilter<E> {
 
     private final Class<E> entityType;
 
-    private final Filter<E> filter;
+    private final ResolvedNode<E> filter;
 
-    private RsqlFilter(Class<E> entityType, Filter<E> filter) {
+    private RsqlFilter(Class<E> entityType, ResolvedNode<E> filter) {
         this.entityType = entityType;
         this.filter = filter;
     }
@@ -66,8 +89,9 @@ public final class RsqlFilter<E> {
      * @param entityType The type of the filtered entity, which the selectors start from
      * @param metamodel  The metamodel the attributes of the selectors are resolved against
      * @return The corresponding filter
-     * @throws IllegalArgumentException if the query uses an operator {@link RsqlDialect#DEFAULT} does not hold, or
-     *                                  names a property the entities cannot be filtered on
+     * @throws IllegalArgumentException if the query uses an operator {@link RsqlDialect#DEFAULT} does not hold,
+     *                                  names more attributes than it allows, or names a property the entities
+     *                                  cannot be filtered on
      */
     public static <E> RsqlFilter<E> of(Node rsqlNode, Class<E> entityType, Metamodel metamodel) {
         return of(rsqlNode, entityType, metamodel, RsqlDialect.DEFAULT, UnaryOperator.identity());
@@ -88,16 +112,22 @@ public final class RsqlFilter<E> {
      *                   map of properties does, for a selector no property exposes, or
      *                   {@link UnaryOperator#identity()} to take the selectors as they are sent
      * @return The corresponding filter
-     * @throws IllegalArgumentException if the query uses an operator the dialect does not hold, or names a
-     *                                  property the entities cannot be filtered on
+     * @throws IllegalArgumentException if the query uses an operator the dialect does not hold, names more
+     *                                  attributes than it allows, or names a property the entities cannot be
+     *                                  filtered on
      */
     public static <E> RsqlFilter<E> of(Node rsqlNode, Class<E> entityType, Metamodel metamodel, RsqlDialect dialect, UnaryOperator<String> selectors) {
-        return new RsqlFilter<>(entityType, resolve(rsqlNode, entityType, metamodel, dialect, selectors));
+        ResolvedNode<E> filter = resolve(rsqlNode, entityType, metamodel, dialect, selectors);
+        if (filter.attributes() > dialect.maxAttributes()) {
+            throw new IllegalArgumentException("Cannot filter with an RSQL query naming %d attributes rather than %d at most, one counting %d times as much for each collection before it"
+                    .formatted(filter.attributes(), dialect.maxAttributes(), COLLECTION_FACTOR));
+        }
+        return new RsqlFilter<>(entityType, filter);
     }
 
     /**
-     * Resolves every node of an RSQL query, the logical ones being combined here so that each comparison builds a
-     * predicate of its own, possibly within a subquery.
+     * Resolves every node of an RSQL query, the logical ones being combined here so that the comparisons they
+     * combine share a subquery.
      *
      * @param <E>        The type of the filtered entity
      * @param rsqlNode   The parsed RSQL query
@@ -105,91 +135,150 @@ public final class RsqlFilter<E> {
      * @param metamodel  The metamodel the attributes of the selectors are resolved against
      * @param dialect    The dialect the operators of the query are translated with
      * @param selectors  The resolution of a selector into the entity attribute path it names
-     * @return The resolved filter of the query
+     * @return The resolved form of the query
      */
-    private static <E> Filter<E> resolve(Node rsqlNode, Class<E> entityType, Metamodel metamodel, RsqlDialect dialect, UnaryOperator<String> selectors) {
-        return rsqlNode.accept(new NoArgRSQLVisitorAdapter<Filter<E>>() {
+    private static <E> ResolvedNode<E> resolve(Node rsqlNode, Class<E> entityType, Metamodel metamodel, RsqlDialect dialect, UnaryOperator<String> selectors) {
+        // Each node is given whether it is part of an alternative of an OR, however deep
+        return rsqlNode.accept(new RSQLVisitor<ResolvedNode<E>, Boolean>() {
 
             @Override
-            public Filter<E> visit(AndNode node) {
-                return combine(node, CriteriaBuilder::and);
-            }
-
-            @Override
-            public Filter<E> visit(OrNode node) {
-                return combine(node, CriteriaBuilder::or);
+            public ResolvedNode<E> visit(AndNode node, Boolean alternative) {
+                return combine(node, CriteriaBuilder::and, alternative);
             }
 
             @Override
-            public Filter<E> visit(ComparisonNode node) {
-                return compare(node, entityType, metamodel, dialect, selectors);
+            public ResolvedNode<E> visit(OrNode node, Boolean alternative) {
+                return combine(node, CriteriaBuilder::or, true);
             }
 
-            private Filter<E> combine(LogicalNode node, BiFunction<CriteriaBuilder, Predicate[], Predicate> operator) {
-                List<Filter<E>> children = node.getChildren().stream()
-                        .map(child -> child.<Filter<E>, Void>accept(this))
-                        .toList();
-                return (criteriaBuilder, query, root) -> operator.apply(criteriaBuilder, children.stream()
-                        .map(child -> child.toPredicate(criteriaBuilder, query, root))
-                        .toArray(Predicate[]::new));
+            @Override
+            public ResolvedNode<E> visit(ComparisonNode node, Boolean alternative) {
+                return compare(node, alternative, entityType, metamodel, dialect, selectors);
             }
 
+            private ResolvedNode<E> combine(LogicalNode node, BiFunction<CriteriaBuilder, Predicate[], Predicate> operator, boolean alternative) {
+                List<ResolvedNode<E>> operands = operands(node).map(operand -> operand.accept(this, alternative)).toList();
+                List<Filter<E>> joined = operands.stream().map(ResolvedNode::joined).toList();
+                List<Filter<E>> nested = new ArrayList<>();
+                List<Filter<E>> shared = new ArrayList<>();
+                for (ResolvedNode<E> operand : operands) {
+                    if (operand.shared()) {
+                        shared.add(operand.joined());
+                    } else {
+                        nested.add(operand.nested());
+                    }
+                }
+                if (!shared.isEmpty()) {
+                    // In the place of the first of them, some databases evaluating the conditions in the order they come in
+                    int position = (int) operands.stream().takeWhile(operand -> !operand.shared()).count();
+                    nested.add(position, inSubquery(entityType, combined(shared, operator)));
+                }
+
+                // Oracle joins the subqueries of all the alternatives of an OR at once, but runs them for each row it
+                // reads as soon as one of the alternatives is about an association joined next to them
+                boolean subquery = operands.stream().anyMatch(ResolvedNode::subquery);
+                boolean apart = subquery && node instanceof OrNode;
+                long attributes = operands.stream().mapToLong(ResolvedNode::attributes).sum();
+                return new ResolvedNode<>(combined(apart ? nested : joined, operator), combined(nested, operator), shared.size() == operands.size(), subquery, attributes);
+            }
+
+        }, false);
+    }
+
+    /**
+     * Gets the nodes a logical one combines, along with those of the logical ones it combines with the same
+     * operator, whose parentheses change nothing.
+     *
+     * @param node The logical node
+     * @return The nodes to combine, none of them combining others with that operator
+     */
+    private static Stream<Node> operands(LogicalNode node) {
+        return node.getChildren().stream()
+                .flatMap(child -> child instanceof LogicalNode logical && logical.getOperator() == node.getOperator() ? operands(logical) : Stream.of(child));
+    }
+
+    /**
+     * Combines the predicates of several filters with a logical operator.
+     *
+     * @param <E>      The type of the filtered entity
+     * @param filters  The filters to combine
+     * @param operator The operator combining their predicates
+     * @return The corresponding filter
+     */
+    private static <E> Filter<E> combined(List<Filter<E>> filters, BiFunction<CriteriaBuilder, Predicate[], Predicate> operator) {
+        return filters.size() == 1 ? filters.get(0) : (criteriaBuilder, query, root, joins) -> operator.apply(criteriaBuilder, filters.stream()
+                .map(filter -> filter.toPredicate(criteriaBuilder, query, root, joins))
+                .toArray(Predicate[]::new));
+    }
+
+    /**
+     * Evaluates a filter in a subquery, on a root of its own which that filter is free to join.
+     *
+     * @param <E>        The type of the filtered entity
+     * @param entityType The type of the filtered entity
+     * @param filter     The filter to evaluate
+     * @return The filter matching the same entities, which joins nothing on the root it is given
+     */
+    private static <E> Filter<E> inSubquery(Class<E> entityType, Filter<E> filter) {
+        return (criteriaBuilder, query, root, joins) -> exists(criteriaBuilder, query, matching -> {
+            // Comparing the two roots as entities correlates them on the identifier, whatever it is made of
+            Root<E> matched = matching.from(entityType);
+            return criteriaBuilder.and(criteriaBuilder.equal(matched, root), filter.toPredicate(criteriaBuilder, matching, matched, new HashMap<>()));
         });
+    }
+
+    /**
+     * Builds the predicate telling whether a subquery finds anything.
+     *
+     * @param criteriaBuilder The builder to create the predicate with
+     * @param query           The query the subquery belongs to
+     * @param condition       The condition of the subquery it is given, on the roots and joins it adds to it
+     * @return The corresponding predicate
+     */
+    private static Predicate exists(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Function<Subquery<Integer>, Predicate> condition) {
+        Subquery<Integer> matching = query.subquery(Integer.class);
+        return criteriaBuilder.exists(matching.select(criteriaBuilder.literal(1)).where(condition.apply(matching)));
     }
 
     /**
      * Resolves a single comparison of an RSQL query, looking its operator up and resolving its selector against
      * the model, so that a malformed filter is refused whether or not a query is ever run with it.
      *
-     * @param <E>        The type of the filtered entity
-     * @param node       The comparison to resolve
-     * @param entityType The type of the filtered entity
-     * @param metamodel  The metamodel the attributes of the selector are resolved against
-     * @param dialect    The dialect the operator of the comparison is translated with
-     * @param selectors  The resolution of a selector into the entity attribute path it names
-     * @return The resolved filter of the comparison
+     * @param <E>         The type of the filtered entity
+     * @param node        The comparison to resolve
+     * @param alternative {@code true} if the comparison is part of an alternative of an OR, {@code false} otherwise
+     * @param entityType  The type of the filtered entity
+     * @param metamodel   The metamodel the attributes of the selector are resolved against
+     * @param dialect     The dialect the operator of the comparison is translated with
+     * @param selectors   The resolution of a selector into the entity attribute path it names
+     * @return The resolved form of the comparison
      * @throws IllegalArgumentException if the dialect does not hold the operator of the comparison, or if its
      *                                  selector names a property the entities cannot be filtered on
      */
-    private static <E> Filter<E> compare(ComparisonNode node, Class<E> entityType, Metamodel metamodel, RsqlDialect dialect, UnaryOperator<String> selectors) {
+    private static <E> ResolvedNode<E> compare(ComparisonNode node, boolean alternative, Class<E> entityType, Metamodel metamodel, RsqlDialect dialect, UnaryOperator<String> selectors) {
         ComparisonPredicate predicate = dialect.predicate(node.getOperator());
         if (predicate == null) {
             throw new IllegalArgumentException("Cannot filter on property %s with unknown operator %s".formatted(node.getSelector(), node.getOperator()));
         }
 
         PropertyPath property = PropertyPath.resolve(metamodel, entityType, node.getSelector(), selectors.apply(node.getSelector()));
+        ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect);
 
-        return (criteriaBuilder, query, root) -> {
-            if (!property.joins()) {
-                return toPredicate(predicate, new RsqlComparison(node, property, dialect, criteriaBuilder, query, root));
-            }
-
-            // Comparing the two roots as entities correlates them on the identifier, whatever it is made of
-            Subquery<Integer> matching = query.subquery(Integer.class);
-            Root<E> matched = matching.from(entityType);
-            Predicate comparison = toPredicate(predicate, new RsqlComparison(node, property, dialect, criteriaBuilder, matching, matched));
-            return criteriaBuilder.exists(matching.select(criteriaBuilder.literal(1))
-                    .where(criteriaBuilder.equal(matched, root), comparison));
-        };
-    }
-
-    /**
-     * Builds the predicate of a comparison, as the illegal argument a filter the persistence provider refuses is.
-     *
-     * @param predicate  The predicate of the operator of the comparison
-     * @param comparison The comparison to build the predicate of
-     * @return The corresponding predicate
-     * @throws IllegalArgumentException if the provider refuses the comparison
-     */
-    private static Predicate toPredicate(ComparisonPredicate predicate, RsqlComparison comparison) {
-        try {
-            return predicate.toPredicate(comparison);
-        } catch (PersistenceException e) {
-            // What the persistence provider raises for a comparison it cannot build, such as the lowering of a
-            // string it does not hold as text, a large object or a number behind a converter, whatever the
-            // argument: nothing here has reached the database yet, so that a refusal can only be the filter
-            throw comparison.unsupported(e);
+        Filter<E> filter = (criteriaBuilder, query, root, joins) -> comparison.toPredicate(property, criteriaBuilder, query, root);
+        if (!property.joins()) {
+            return new ResolvedNode<>(filter, filter, false, false, property.attributes());
         }
+        // The predicate of an application is free to join anything else, and Hibernate joins the row of an association
+        // compared as a whole where its foreign key does not tell whether there is one
+        boolean free = property.attribute().isAssociation() || !RsqlDialect.DEFAULT.holds(predicate);
+        // Oracle joins the subqueries of all the alternatives of an OR at once, but not one inside another
+        boolean shared = !free && property.sharesRoot() && !(alternative && property.leadsToCollection());
+        Filter<E> joined = (criteriaBuilder, query, root, joins) -> comparison.toJoinedPredicate(property, criteriaBuilder, query, root, joins);
+        // Several collections are looked up one inside the other, rather than joined next to each other
+        Filter<E> nested = inSubquery(entityType, free || property.behindCollection() == null ? filter : joined);
+        // What it may join costs a database as much as a further collection
+        long attributes = free ? property.attributes() * COLLECTION_FACTOR : property.attributes();
+        return new ResolvedNode<>(shared ? joined : nested, nested, shared, free || property.leadsToCollection(), attributes);
     }
 
     /**
@@ -203,7 +292,10 @@ public final class RsqlFilter<E> {
 
     /**
      * Builds the predicate of this filter on the given root, reading the arguments of its comparisons and
-     * navigating their properties, which may be called as often as a query applies its criteria.
+     * navigating their properties, which may be called as often as a query applies its criteria. Nothing is joined on
+     * that root, so that the predicate can restrict any query, a deletion or one taking a lock included. Hibernate
+     * itself still joins the row of an association of the entity compared as a whole, where its foreign key does not
+     * tell whether there is one.
      *
      * @param criteriaBuilder The builder to create the predicate with
      * @param query           The query or deletion the predicate restricts, which the subquery of a comparison
@@ -214,11 +306,43 @@ public final class RsqlFilter<E> {
      *                                  compared to, or if a comparison is one the persistence provider refuses
      */
     public Predicate toPredicate(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root) {
-        return filter.toPredicate(criteriaBuilder, query, root);
+        return filter.nested().toPredicate(criteriaBuilder, query, root, Map.of());
     }
 
     /**
-     * The resolved form of a node of an RSQL query, which builds its predicate on a root.
+     * Builds the predicate of this filter on a root it is free to join, which matches the very entities
+     * {@link #toPredicate(CriteriaBuilder, CommonAbstractCriteria, Root) the other one} does: the associations its
+     * comparisons reach through are left joined on that root, once each, rather than in a subquery reading the
+     * entity again. A collection is still looked up in a subquery, so that no entity is repeated, and next to such an
+     * alternative of an OR, the associations of the other ones are joined in a subquery as well.
+     * <p>
+     * Only a query selecting or counting entities can be restricted with it. An update or a deletion joins nothing in
+     * JPA, and Hibernate may lock the entities of a query holding an outer join in a further statement, which does not
+     * check again that they match.
+     *
+     * @param criteriaBuilder The builder to create the predicate with
+     * @param query           The query the predicate restricts, which takes no lock
+     * @param root            The root of the filtered entity to build the predicate on
+     * @return The corresponding predicate
+     * @throws IllegalArgumentException if an argument of the query is no valid value of the property it is
+     *                                  compared to, or if a comparison is one the persistence provider refuses
+     */
+    public Predicate toJoinedPredicate(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root) {
+        if (root.isCorrelated() || root instanceof JpaTreatedPath<?, ?>) {
+            // The subquery of a collection would lose the table or the type of the entity when starting from there
+            return toPredicate(criteriaBuilder, query, root);
+        }
+
+        Map<List<?>, Join<?, ?>> joins = new HashMap<>();
+        Predicate predicate = filter.joined().toPredicate(criteriaBuilder, query, root, joins);
+        // Hibernate would otherwise take such a join for the one fetching its association, and compare the latter as a
+        // whole by the row found, which may be missing or hidden, rather than by the foreign key
+        joins.values().forEach(join -> join.on(criteriaBuilder.conjunction()));
+        return predicate;
+    }
+
+    /**
+     * What builds the predicate of a node of an RSQL query on a root.
      *
      * @param <E> The type of the filtered entity
      */
@@ -231,9 +355,105 @@ public final class RsqlFilter<E> {
          * @param criteriaBuilder The builder to create the predicate with
          * @param query           The query the predicate restricts
          * @param root            The root of the filtered entity
+         * @param joins           The associations left joined on that root so far, by the attributes leading to them
          * @return The corresponding predicate
          */
-        Predicate toPredicate(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root);
+        Predicate toPredicate(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root, Map<List<?>, Join<?, ?>> joins);
+
+    }
+
+    /**
+     * The resolved form of a node of an RSQL query, which is evaluated on a root it is free to join, such as the one
+     * of a subquery, or on one it has to leave as it is.
+     *
+     * @param <E>        The type of the filtered entity
+     * @param joined     The filter left joining the root it is given
+     * @param nested     The filter joining nothing on the root it is given, but in a subquery
+     * @param shared     {@code true} if the node needs nothing but a root to join, which it can share with other nodes
+     * @param subquery   {@code true} if a comparison of the node is evaluated in a subquery, even on a root to join
+     * @param attributes The number of attributes the node names, see {@link RsqlDialect#withMaxAttributes(int)}
+     */
+    private record ResolvedNode<E>(Filter<E> joined, Filter<E> nested, boolean shared, boolean subquery, long attributes) {
+
+    }
+
+    /**
+     * A comparison of an RSQL query along with the predicate of its operator, to build wherever the property it
+     * compares is navigated from.
+     *
+     * @param node      The comparison node
+     * @param predicate The predicate of the operator
+     * @param dialect   The dialect the query is translated with
+     */
+    private record ResolvedComparison(ComparisonNode node, ComparisonPredicate predicate, RsqlDialect dialect) {
+
+        /**
+         * Builds the predicate of the comparison on a root it shares with others, left joining the associations its
+         * property is reached through and looking up a collection in a subquery.
+         *
+         * @param property        The compared property
+         * @param criteriaBuilder The builder to create the predicate with
+         * @param query           The query the predicate belongs to
+         * @param root            The root of the filtered entity
+         * @param joins           The associations left joined on that root so far, by the attributes leading to them
+         * @return The corresponding predicate
+         * @throws IllegalArgumentException if the persistence provider refuses the comparison
+         */
+        private Predicate toJoinedPredicate(PropertyPath property, CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<?> root, Map<List<?>, Join<?, ?>> joins) {
+            From<?, ?> owner = property.joinAssociations(root, joins);
+            PropertyPath path = property.behindAssociations();
+            Predicate comparison = path.joins()
+                    ? exists(criteriaBuilder, query, matching -> toElementPredicate(path, criteriaBuilder, matching, correlate(matching, owner)))
+                    : toPredicate(path, criteriaBuilder, query, owner);
+            // An entity having no such association is joined to nothing, which must not match as a null property
+            return owner == root ? comparison : criteriaBuilder.and(criteriaBuilder.isNotNull(owner), comparison);
+        }
+
+        /**
+         * Builds the predicate of the comparison to the elements of a collection, joining what leads to them. A
+         * collection behind another one is looked up in a subquery of the latter: joined next to each other, the
+         * elements of the one would multiply those of the other, which a database may all read before it finds none
+         * matching.
+         *
+         * @param path            The path to the compared property, or what is left of it within a subquery
+         * @param criteriaBuilder The builder to create the predicate with
+         * @param query           The subquery the predicate belongs to
+         * @param from            The root or join the path starts from
+         * @return The corresponding predicate
+         * @throws IllegalArgumentException if the persistence provider refuses the comparison
+         */
+        private Predicate toElementPredicate(PropertyPath path, CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, From<?, ?> from) {
+            PropertyPath behind = path.behindCollection();
+            return behind == null
+                    ? toPredicate(path, criteriaBuilder, query, from)
+                    : exists(criteriaBuilder, query, matching -> toElementPredicate(behind, criteriaBuilder, matching, matching.correlate(path.joinCollection(from))));
+        }
+
+        /**
+         * Builds the predicate of the comparison, joining what its property is reached through.
+         *
+         * @param path            The path to the compared property, or what is left of it behind a join
+         * @param criteriaBuilder The builder to create the predicate with
+         * @param query           The query the predicate belongs to
+         * @param from            The root or join the path starts from
+         * @return The corresponding predicate
+         * @throws IllegalArgumentException if the persistence provider refuses the comparison
+         */
+        private Predicate toPredicate(PropertyPath path, CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, From<?, ?> from) {
+            RsqlComparison comparison = new RsqlComparison(node, path, dialect, criteriaBuilder, query, from);
+            try {
+                return predicate.toPredicate(comparison);
+            } catch (PersistenceException e) {
+                // What the persistence provider raises for a comparison it cannot build, such as the lowering of a
+                // string it does not hold as text, a large object or a number behind a converter, whatever the
+                // argument: nothing here has reached the database yet, so that a refusal can only be the filter
+                throw comparison.unsupported(e);
+            }
+        }
+
+        private static From<?, ?> correlate(Subquery<?> subquery, From<?, ?> from) {
+            return from instanceof Root<?> root ? subquery.correlate(root) : subquery.correlate((Join<?, ?>) from);
+        }
 
     }
 
