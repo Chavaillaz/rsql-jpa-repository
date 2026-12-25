@@ -17,6 +17,7 @@ import cz.jirutka.rsql.parser.ast.ComparisonNode;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
 import org.hibernate.type.ConvertedBasicType;
+import org.hibernate.type.descriptor.converter.spi.BasicValueConverter;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -51,7 +52,7 @@ public final class RsqlComparison {
      * The wildcards of a {@code like} pattern, the {@code *} of the RSQL convention and the {@code %} of SQL,
      * which the databases treat alike.
      */
-    private static final String WILDCARDS = "*%";
+    static final String WILDCARDS = "*%";
 
     /**
      * The number of characters of an argument or a selector an error message quotes, enough to recognize a filter
@@ -283,17 +284,42 @@ public final class RsqlComparison {
      * @param value    The value to convert
      * @throws IllegalArgumentException if the converter of the property refuses the value
      */
-    @SuppressWarnings({"rawtypes", "unchecked"})
     private void requireConvertible(String argument, Object value) {
-        if (!(path() instanceof SqmPath<?> path) || !(path.getNodeType() instanceof ConvertedBasicType converted)) {
+        BasicValueConverter<Object, ?> converter = converter();
+        if (converter == null) {
             return;
         }
         try {
-            converted.getValueConverter().toRelationalValue(value);
+            converter.toRelationalValue(value);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Cannot filter on property %s with argument '%s', which the property cannot hold"
                     .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH)), e);
         }
+    }
+
+    /**
+     * Gets the text the column of the compared property holds for the given one, which an attribute converter may store
+     * as another.
+     *
+     * @param text The text the property is compared to
+     * @return The corresponding text, or the given one when no converter stores it as a text
+     */
+    String stored(String text) {
+        BasicValueConverter<Object, ?> converter = converter();
+        Object stored = converter == null ? text : converter.toRelationalValue(text);
+        return stored instanceof String || stored instanceof Character ? stored.toString() : text;
+    }
+
+    /**
+     * Gets what converts the values of the compared property into those its column holds.
+     *
+     * @return The corresponding converter, or {@code null} when the mapping of the property has none
+     */
+    @SuppressWarnings("unchecked")
+    private @Nullable BasicValueConverter<Object, ?> converter() {
+        return path() instanceof SqmPath<?> compared && compared.getNodeType() instanceof ConvertedBasicType<?> converted
+                ? (BasicValueConverter<Object, ?>) converted.getValueConverter()
+                : null;
     }
 
     /**
