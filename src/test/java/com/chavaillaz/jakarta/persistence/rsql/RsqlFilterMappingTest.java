@@ -6,6 +6,8 @@ import static jakarta.persistence.FetchType.LAZY;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.hibernate.type.SqlTypes.CHAR;
+import static org.hibernate.type.SqlTypes.NCHAR;
 
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Column;
@@ -32,6 +34,7 @@ import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.persistence.metamodel.Metamodel;
@@ -47,6 +50,8 @@ import java.util.function.UnaryOperator;
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import org.apache.commons.lang3.StringUtils;
+import org.hibernate.SessionFactory;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.Nationalized;
 import org.hibernate.annotations.SoftDelete;
 import org.hibernate.annotations.processing.Exclude;
@@ -61,8 +66,8 @@ import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 
 /**
  * Filters entities mapped in ways the coffees are not, which Hibernate translates differently: some of their rows are
- * softly deleted, or missing where the database does not enforce a foreign key, they have subtypes, and they share
- * generic superclasses and embeddables.
+ * softly deleted, or missing where the database does not enforce a foreign key, they have subtypes, they share generic
+ * superclasses and embeddables, and they hold strings in columns of fixed length.
  */
 @DisplayName("RsqlFilter on other mappings")
 class RsqlFilterMappingTest extends HibernateTest {
@@ -73,9 +78,11 @@ class RsqlFilterMappingTest extends HibernateTest {
     private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT.withOperator(new ComparisonOperator("=missing=", Arity.nary(0)),
             comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
 
+    private static final Class<?>[] ENTITIES = {Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class};
+
     @BeforeAll
     static void setupAll() {
-        setupSessionFactory(Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class);
+        setupSessionFactory(ENTITIES);
     }
 
     private static Crate crate(long id) {
@@ -86,6 +93,14 @@ class RsqlFilterMappingTest extends HibernateTest {
         Crate crate = crate(id);
         crate.seal = seal;
         crate.code = code;
+        return crate;
+    }
+
+    private static Crate marked(long id, String mark) {
+        Crate crate = crate(id);
+        crate.mark = mark;
+        crate.nationalMark = mark;
+        crate.sealedMark = mark;
         return crate;
     }
 
@@ -364,6 +379,80 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("importer.name==İstan*")).containsExactly(3L);
     }
 
+    /**
+     * The spaces a column of fixed length adds to its values are none of what they hold, whether or not the database
+     * ignores them when it compares two texts, and none of a value holding nothing else.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mark", "nationalMark"})
+    @DisplayName("compares a string held in a column of fixed length without the spaces padding it")
+    void comparesAPaddedString(String property) {
+        persist(marked(1, "AB"), marked(2, "A B"), marked(3, "ABCDE"), marked(4, " "), crate(5));
+
+        assertThat(ids(property + "==ab")).containsExactly(1L);
+        assertThat(ids(property + "!=ab")).as("a value holding nothing but spaces being one").containsExactly(2L, 3L, 4L);
+        assertThat(ids(property + "=='AB  '")).as("whatever spaces end the argument").containsExactly(1L);
+        assertThat(ids(property + "==*b")).as("a pattern matching the end of the value").containsExactly(1L, 2L);
+        assertThat(ids(property + "=='A *'")).as("or a space within it").containsExactly(2L);
+        assertThat(ids(property + "==' '")).containsExactly(4L);
+        assertThat(ids(property + "==*")).containsExactly(1L, 2L, 3L, 4L);
+        assertThat(ids(property + "=in=(AB,ABCDE)")).containsExactly(1L, 3L);
+        assertThat(ids(property + "=out=('AB ',ABCDE)")).containsExactly(2L, 4L);
+        assertThat(ids(property + "=in=(' ',null)")).containsExactly(4L, 5L);
+    }
+
+    @Test
+    @DisplayName("compares the text an attribute converter stores in a column of fixed length without the spaces padding it")
+    void comparesAPaddedConvertedString() {
+        persist(marked(1, "AB"), marked(2, "ABCD"), marked(3, ""), crate(4));
+
+        assertThat(ids("sealedMark==AB")).containsExactly(1L);
+        assertThat(ids("sealedMark!=AB")).containsExactly(2L, 3L);
+        assertThat(ids("sealedMark==''")).as("an empty string being stored as another text as well").containsExactly(3L);
+        assertThat(ids("sealedMark=in=(AB,'')")).containsExactly(1L, 3L);
+        assertThat(ids("sealedMark=out=(AB,'')")).containsExactly(2L);
+    }
+
+    @Test
+    @DisplayName("casts a text for a column of fixed length of Oracle, which ignores the padding next to such a text only")
+    void castsATextForOracle() {
+        String tooLong = "x".repeat(501);
+
+        assertThat(heldByOracle("bind", "mark=holds=AB;nationalMark=holds=AB;sealedMark=holds=AB;mark=holds=''"))
+                .hasSize(4)
+                .hasOnlyElementsOfType(Expression.class);
+        assertThat(heldByOracle("bind", "mark=holds=" + tooLong + ";mark=holds=null;code=holds=AB"))
+                .as("a text longer than such a one, none at all, and one for another column")
+                .containsExactly(tooLong, null, "AB");
+        assertThat(heldByOracle("inline", "mark=holds=AB;nationalMark=holds=AB;sealedMark=holds=AB"))
+                .as("a text written into the statement, which has a fixed length already")
+                .containsExactly("AB", "AB", "AB");
+    }
+
+    /**
+     * Gets what Oracle would compare the columns of a crate to, without connecting to one.
+     *
+     * @param mode How Hibernate hands the values over, {@code bind} or {@code inline}
+     * @param rsql The comparisons to translate, with the operator {@code =holds=}
+     * @return The value of each comparison, or the expression casting it
+     */
+    private static List<@Nullable Object> heldByOracle(String mode, String rsql) {
+        List<@Nullable Object> held = new ArrayList<>();
+        RsqlDialect dialect = RsqlDialect.DEFAULT.withOperator(new ComparisonOperator("=holds=", Arity.nary(1)), comparison -> {
+            held.add(comparison.held(comparison.value()));
+            return comparison.criteriaBuilder().conjunction();
+        });
+
+        Map<String, String> settings = Map.of("hibernate.dialect", "org.hibernate.dialect.OracleDialect", "hibernate.criteria.value_handling_mode", mode);
+        try (SessionFactory factory = sessionFactoryOf(settings, ENTITIES)) {
+            CriteriaBuilder criteriaBuilder = factory.getCriteriaBuilder();
+            CriteriaQuery<Crate> query = criteriaBuilder.createQuery(Crate.class);
+            RsqlFilter.of(dialect.parse(rsql), Crate.class, factory.getMetamodel(), dialect, UnaryOperator.identity())
+                    .toPredicate(criteriaBuilder, query, query.from(Crate.class));
+        }
+        return held;
+    }
+
     @Test
     @DisplayName("compares exactly a string an attribute converter stores as another text, refusing a pattern on it")
     void comparesAStringStoredAsAnother() {
@@ -526,6 +615,19 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Convert(converter = ReversingConverter.class)
         private @Nullable String seal;
 
+        @Column(length = 5)
+        @JdbcTypeCode(CHAR)
+        private @Nullable String mark;
+
+        @Column(length = 5)
+        @JdbcTypeCode(NCHAR)
+        private @Nullable String nationalMark;
+
+        @Column(length = 8)
+        @JdbcTypeCode(CHAR)
+        @Convert(converter = SealingConverter.class)
+        private @Nullable String sealedMark;
+
         @Convert(converter = PaddingConverter.class)
         private @Nullable String code;
 
@@ -683,6 +785,21 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Override
         public @Nullable String convertToEntityAttribute(@Nullable String column) {
             return column == null ? null : StringUtils.reverse(column.substring(1));
+        }
+
+    }
+
+    @Converter
+    static class SealingConverter implements AttributeConverter<String, String> {
+
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable String attribute) {
+            return attribute == null ? null : attribute + "#";
+        }
+
+        @Override
+        public @Nullable String convertToEntityAttribute(@Nullable String column) {
+            return StringUtils.substringBefore(column, "#");
         }
 
     }

@@ -1,9 +1,11 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.WILDCARDS;
+import static jakarta.persistence.criteria.CriteriaBuilder.Trimspec.TRAILING;
 import static org.apache.commons.lang3.StringUtils.containsAny;
 import static org.apache.commons.lang3.StringUtils.containsOnly;
 import static org.apache.commons.lang3.StringUtils.isAsciiPrintable;
+import static org.apache.commons.lang3.StringUtils.stripEnd;
 
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
@@ -54,7 +56,7 @@ final class ComparisonPredicates {
         if (value instanceof String text) {
             return matches(comparison, text);
         }
-        return criteriaBuilder.equal(comparison.path(), value);
+        return criteriaBuilder.equal(comparison.path(), comparison.held(value));
     }
 
     /**
@@ -74,7 +76,7 @@ final class ComparisonPredicates {
         if (value instanceof String text) {
             return criteriaBuilder.not(matches(comparison, text));
         }
-        return criteriaBuilder.notEqual(comparison.path(), value);
+        return criteriaBuilder.notEqual(comparison.path(), comparison.held(value));
     }
 
     /**
@@ -91,15 +93,16 @@ final class ComparisonPredicates {
         String stored = comparison.stored(text);
         boolean wildcards = containsAny(text, WILDCARDS);
         if (!wildcards && !stored.equalsIgnoreCase(text)) {
-            return criteriaBuilder.equal(comparison.path(), text);
+            return criteriaBuilder.equal(comparison.path(), comparison.held(text));
         }
         if (wildcards && !containsOnly(text, WILDCARDS) && !stored.strip().equalsIgnoreCase(text.strip())) {
             // Only a text stored as it is, but for its case or the whitespace around it, can match a pattern
             throw comparison.unsupported();
         }
 
-        Expression<String> lowered = criteriaBuilder.lower(comparison.path());
-        String pattern = comparison.pattern(text);
+        boolean padded = comparison.isPadded();
+        Expression<String> lowered = criteriaBuilder.lower(padded ? unpadded(criteriaBuilder, comparison.path()) : comparison.path());
+        String pattern = comparison.pattern(padded ? "." + stripEnd(text, " ") : text);
         Predicate like = criteriaBuilder.like(lowered, pattern.toLowerCase(Locale.ROOT));
         if (pattern.codePoints().allMatch(ComparisonPredicates::isLoweredAlike)) {
             return like;
@@ -109,6 +112,19 @@ final class ComparisonPredicates {
         Predicate loweredByDatabase = criteriaBuilder.like(lowered, criteriaBuilder.lower(value));
         // Most databases lower a sigma ending a word as any other, and some of them nothing but the letters of ASCII
         return isAsciiPrintable(pattern) ? loweredByDatabase : criteriaBuilder.or(like, loweredByDatabase);
+    }
+
+    /**
+     * Gets the text of a column of fixed length without the spaces padding it, after a dot the pattern starts with as well:
+     * Oracle reads a text made of nothing else as {@code null}, which no comparison would match any longer.
+     *
+     * @param criteriaBuilder The builder to use
+     * @param path            The path of the property the column holds
+     * @return The corresponding expression, {@code null} for a property having no value
+     */
+    private static Expression<String> unpadded(CriteriaBuilder criteriaBuilder, Expression<String> path) {
+        return criteriaBuilder.<String>selectCase()
+                .when(criteriaBuilder.isNotNull(path), criteriaBuilder.trim(TRAILING, criteriaBuilder.concat(criteriaBuilder.literal("."), path)));
     }
 
     /**
@@ -171,7 +187,7 @@ final class ComparisonPredicates {
      */
     static Predicate in(RsqlComparison comparison) {
         Path<Object> path = comparison.path();
-        List<@Nullable Object> values = comparison.values();
+        List<@Nullable Object> values = comparison.values().stream().map(comparison::held).toList();
         List<@Nullable Object> present = values.stream().filter(Objects::nonNull).toList();
         if (!present.isEmpty()) {
             comparison.requireNoLargeObject();

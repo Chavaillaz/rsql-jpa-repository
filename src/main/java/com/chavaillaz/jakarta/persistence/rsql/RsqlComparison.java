@@ -9,7 +9,9 @@ import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList
 
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.From;
+import jakarta.persistence.criteria.ParameterExpression;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
 import java.sql.Timestamp;
@@ -25,11 +27,14 @@ import org.hibernate.dialect.AbstractTransactSQLDialect;
 import org.hibernate.dialect.CockroachDialect;
 import org.hibernate.dialect.Dialect;
 import org.hibernate.dialect.MySQLDialect;
+import org.hibernate.dialect.OracleDialect;
 import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.dialect.SQLServerDialect;
 import org.hibernate.metamodel.mapping.JdbcMapping;
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 import org.hibernate.query.sqm.NodeBuilder;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
+import org.hibernate.query.sqm.tree.predicate.SqmComparisonPredicate;
 import org.hibernate.type.ConvertedBasicType;
 import org.hibernate.type.descriptor.converter.spi.BasicValueConverter;
 import org.jspecify.annotations.Nullable;
@@ -400,6 +405,48 @@ public final class RsqlComparison {
         BasicValueConverter<Object, ?> converter = converter();
         Object stored = converter == null ? text : converter.toRelationalValue(text);
         return stored instanceof String || stored instanceof Character ? stored.toString() : text;
+    }
+
+    /**
+     * Tells whether the column of the compared property is of a fixed length, padding a shorter text with spaces.
+     *
+     * @return {@code true} for a column Hibernate knows as {@code char} or {@code nchar}, {@code false} otherwise
+     */
+    boolean isPadded() {
+        JdbcMapping mapping = mapping();
+        return mapping != null && (mapping.getJdbcType().getDdlTypeCode() == Types.CHAR || mapping.getJdbcType().getDdlTypeCode() == Types.NCHAR);
+    }
+
+    /**
+     * Gets what the column of the compared property equals when it holds the given value: the value itself, unless Oracle
+     * holds it in a padded column, whose padding it only ignores next to another text of fixed length. The value is then
+     * cast to such a text, of the 500 characters one may hold whatever their alphabet, but for a longer one.
+     *
+     * @param value The value to compare the property to, {@code null} for none
+     * @return The corresponding value or expression
+     */
+    @Nullable Object held(@Nullable Object value) {
+        JdbcMapping mapping = mapping();
+        if (value == null || mapping == null || !isPadded() || !(database() instanceof OracleDialect)) {
+            return value;
+        }
+        BasicValueConverter<Object, ?> converter = converter();
+        Object stored = converter == null ? value : converter.toRelationalValue(value);
+        if (stored instanceof String text && text.length() > 500) {
+            return value;
+        }
+
+        // Bound as an equality binds it, through the converter of the property
+        Expression<?> bound = ((SqmComparisonPredicate) criteriaBuilder.equal(path(), value)).getRightHandExpression();
+        if ("".equals(stored)) {
+            // An empty text is a null for Oracle
+            bound = criteriaBuilder.literal(" ");
+        } else if (!(bound instanceof ParameterExpression)) {
+            // Written into the statement, as hibernate.criteria.value_handling_mode may ask, a text has a fixed length
+            return value;
+        }
+        String type = mapping.getJdbcType().getDdlTypeCode() == Types.NCHAR ? "nchar(500)" : "char(500 char)";
+        return ((HibernateCriteriaBuilder) criteriaBuilder).sql("cast(? as " + type + ")", String.class, bound);
     }
 
     /**
