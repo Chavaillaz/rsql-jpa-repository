@@ -3,6 +3,7 @@ package com.chavaillaz.jakarta.persistence.rsql;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.ETHIOPIA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.GEISHA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.HARRAR;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.PANAMA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDAMO;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
@@ -99,6 +100,19 @@ class RsqlFilterTest extends HibernateTest {
         return RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), entityType, entityManager.getMetamodel());
     }
 
+    /**
+     * Deletes the entities matching the given query in a single statement for each table, as a repository does.
+     */
+    private <E> int delete(Class<E> entityType, String rsql) {
+        return inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaDelete<E> delete = criteriaBuilder.createCriteriaDelete(entityType);
+            Root<E> root = delete.from(entityType);
+            delete.where(filter(entityManager, entityType, rsql).toPredicate(criteriaBuilder, delete, root));
+            return entityManager.createQuery(delete).executeUpdate();
+        });
+    }
+
     @Test
     @DisplayName("restricts a bulk update and a bulk deletion, neither of which joins anything")
     void restrictsABulkStatement() {
@@ -113,19 +127,39 @@ class RsqlFilterTest extends HibernateTest {
             return entityManager.createQuery(update).executeUpdate();
         });
 
-        int deleted = inTransaction(entityManager -> {
-            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
-            CriteriaDelete<TastingNoteEntity> delete = criteriaBuilder.createCriteriaDelete(TastingNoteEntity.class);
-            Root<TastingNoteEntity> root = delete.from(TastingNoteEntity.class);
-            delete.where(filter(entityManager, TastingNoteEntity.class, "coffee.roaster.coffees.notes.flavour==Smoky").toPredicate(criteriaBuilder, delete, root));
-            return entityManager.createQuery(delete).executeUpdate();
-        });
+        int deleted = delete(TastingNoteEntity.class, "coffee.roaster.coffees.notes.flavour==Smoky");
 
         assertThat(updated).as("the notes of the coffees of Moka Brothers, one of which is nutty").isEqualTo(5);
         assertThat(deleted).as("the notes of a roaster having a smoky one, which are the same").isEqualTo(5);
         assertThat(statements())
                 .hasSize(2)
                 .allSatisfy(sql -> assertThat(substringBefore(sql, "exists")).doesNotContain(" join "));
+    }
+
+    @Test
+    @DisplayName("refuses a deletion by an element of a collection it empties first, which would then find nothing to delete")
+    void refusesADeletionByAnElement() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> delete(CoffeeEntity.class, "certifications==Organic"))
+                .withMessage("Cannot filter a deletion on property certifications: Hibernate would empty its collection before looking for the entities to delete");
+        assertThatIllegalArgumentException()
+                .as("wherever the query looks for it")
+                .isThrownBy(() -> delete(CoffeeEntity.class, "origin==" + PANAMA + ",(strength=gt=5;blend.origin==null)"))
+                .withMessageStartingWith("Cannot filter a deletion on property blend.origin");
+
+        assertThat(names("certifications==Organic")).as("what a refused deletion leaves").containsExactly(SIDAMO);
+    }
+
+    @Test
+    @DisplayName("deletes the entities having no element, and by an element of what other entities hold")
+    void deletesByAnotherCollection() {
+        assertThat(delete(TastingNoteEntity.class, "coffee.certifications==Fairtrade")).as("a note of each such coffee").isEqualTo(2);
+        assertThat(names("certifications==Fairtrade")).containsExactly(HARRAR, SIDAMO);
+
+        assertThat(delete(TastingNoteEntity.class, "coffee.certifications==null")).as("every other note").isEqualTo(7);
+        assertThat(delete(CoffeeEntity.class, "certifications==null")).as("the coffees nothing certifies").isEqualTo(5);
+        assertThat(delete(CoffeeEntity.class, "certifications=in=(Organic,null)")).isEqualTo(1);
+        assertThat(names("strength=gt=0")).containsExactly(HARRAR);
     }
 
     /**

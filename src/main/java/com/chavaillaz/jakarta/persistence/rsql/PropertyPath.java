@@ -28,11 +28,14 @@ import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.hibernate.Version;
 import org.hibernate.metamodel.MappingMetamodel;
@@ -43,6 +46,10 @@ import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.PluralAttributeMapping;
 import org.hibernate.metamodel.model.domain.ManagedDomainType;
 import org.hibernate.metamodel.model.domain.spi.JpaMetamodelImplementor;
+import org.hibernate.persister.collection.CollectionPersister;
+import org.hibernate.persister.entity.EntityPersister;
+import org.hibernate.query.sqm.mutation.internal.cte.CteMutationStrategy;
+import org.hibernate.query.sqm.mutation.spi.SqmMultiTableMutationStrategy;
 import org.hibernate.sql.ast.SqlAstJoinType;
 import org.jspecify.annotations.Nullable;
 
@@ -310,11 +317,14 @@ final class PropertyPath {
     }
 
     private static @Nullable ModelPart mappingOf(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
+        MappingMetamodel mappings = mappings(metamodel);
+        return mappings == null ? null : mappings.getEntityDescriptor(entityType).findByPath(attributes.stream().map(Attribute::getName).collect(joining(".")));
+    }
+
+    private static @Nullable MappingMetamodel mappings(Metamodel metamodel) {
         // The metamodel of an entity manager leads to the one its factory gives, which holds the mappings
         Metamodel holder = metamodel instanceof JpaMetamodelImplementor model ? model.getMappingMetamodel() : metamodel;
-        return holder instanceof MappingMetamodel mappings
-                ? mappings.getEntityDescriptor(entityType).findByPath(attributes.stream().map(Attribute::getName).collect(joining(".")))
-                : null;
+        return holder instanceof MappingMetamodel mappings ? mappings : null;
     }
 
     private static boolean isEmbedded(Attribute<?, ?> attribute) {
@@ -400,9 +410,13 @@ final class PropertyPath {
             return false;
         }
         int behind = last.getAsInt() + 1;
-        List<Attribute<?, ?>> attributes = steps.stream().<Attribute<?, ?>>map(Step::attribute).toList();
+        List<Attribute<?, ?>> attributes = navigated();
         ModelPart collection = mappingOf(metamodel, entityType, attributes.subList(0, behind));
         return isLeftJoined(collection) && (matchesNull || isElementKey(collection, attributes.get(behind)));
+    }
+
+    private List<Attribute<?, ?>> navigated() {
+        return steps.stream().<Attribute<?, ?>>map(Step::attribute).toList();
     }
 
     /**
@@ -416,6 +430,80 @@ final class PropertyPath {
         return collection instanceof PluralAttributeMapping mapping
                 && mapping.getElementDescriptor() instanceof EntityAssociationMapping element
                 && element.getTargetKeyPropertyNames().contains(attribute.getName());
+    }
+
+    /**
+     * Tells whether this path reads a table a deletion empties before it looks for the entities to delete, as Hibernate
+     * does with the one of each collection these entities hold in a table of its own. The tables are compared rather than
+     * the collections, both sides of an association being read from the same one, and so an entity mapped on it. What
+     * another subclass inherits counts as well then, although the deletion leaves it as it is.
+     *
+     * @param metamodel   The metamodel this path was resolved against
+     * @param entityType  The type of the managed entity, which this path starts from
+     * @param deletedType The type of the entities to delete
+     * @return {@code true} if the deletion empties such a table first, {@code false} otherwise
+     */
+    boolean readsEmptied(Metamodel metamodel, Class<?> entityType, Class<?> deletedType) {
+        MappingMetamodel mappings = mappings(metamodel);
+        EntityPersister deleted = mappings == null ? null : mappings.getEntityDescriptor(deletedType);
+        if (deleted == null || isListedFirst(deleted)) {
+            return false;
+        }
+
+        Set<String> emptied = new HashSet<>();
+        mappings.forEachCollectionDescriptor(collection -> {
+            if (isEmptiedWith(deleted, collection)) {
+                emptied.add(collection.getTableName());
+            }
+        });
+        List<Attribute<?, ?>> attributes = navigated();
+        return IntStream.rangeClosed(1, attributes.size())
+                .mapToObj(length -> mappingOf(metamodel, entityType, attributes.subList(0, length)))
+                .anyMatch(attribute -> emptied.contains(tableOf(attribute)));
+    }
+
+    /**
+     * Tells whether Hibernate lists the entities to delete before it empties anything, as it only does for those held in
+     * several tables: the ones of a subclass, the softly deleted ones, and any on a database whose statements can do both
+     * at once, such as PostgreSQL.
+     *
+     * @param deleted The entity to delete
+     * @return {@code true} if the entities are listed first, {@code false} otherwise
+     */
+    private static boolean isListedFirst(EntityPersister deleted) {
+        SqmMultiTableMutationStrategy strategy = deleted.getSqmMultiTableMutationStrategy();
+        return strategy != null
+                && (deleted.getSuperMappingType() != null || deleted.getSoftDeleteMapping() != null || strategy instanceof CteMutationStrategy);
+    }
+
+    /**
+     * Tells whether Hibernate empties a collection along with the entities to delete, which hold it in a table of its own.
+     * From version 7.2 on, it leaves that to the database when the foreign key of the table cascades the deletion.
+     *
+     * @param deleted    The entity to delete
+     * @param collection The collection
+     * @return {@code true} if Hibernate empties the collection itself, {@code false} otherwise
+     */
+    private static boolean isEmptiedWith(EntityPersister deleted, CollectionPersister collection) {
+        EntityPersister owner = collection.getOwnerEntityPersister();
+        boolean held = deleted.isTypeOrSuperType(owner) || owner.isTypeOrSuperType(deleted);
+        boolean cascaded = collection.isCascadeDeleteEnabled() && Stream.of("7.0.", "7.1.").noneMatch(Version.getVersionString()::startsWith);
+        return held && !collection.isOneToMany() && !cascaded;
+    }
+
+    /**
+     * Gets the table which holds what an attribute leads to: the elements of a collection, or the foreign key of an
+     * association.
+     *
+     * @param attribute The mapping of the attribute
+     * @return The table, or {@code null} for any other attribute, which is read from its entity
+     */
+    private static @Nullable String tableOf(@Nullable ModelPart attribute) {
+        return switch (attribute) {
+            case PluralAttributeMapping collection -> collection.getCollectionDescriptor().getTableName();
+            case EntityAssociationMapping association -> association.getForeignKeyDescriptor().getKeyTable();
+            case null, default -> null;
+        };
     }
 
     /**
@@ -480,6 +568,16 @@ final class PropertyPath {
      */
     boolean leadsToCollection() {
         return behindAssociations().joins();
+    }
+
+    /**
+     * Tells whether this path compares the elements of a collection of the entity itself, and matches an empty one as
+     * well, see {@link #orEmpty()}.
+     *
+     * @return {@code true} if an entity whose collection is empty matches, {@code false} otherwise
+     */
+    boolean matchesOwnEmpty() {
+        return plural && steps.get(steps.size() - 1).join() == LEFT && associations() == 0 && collections().findAny().isEmpty();
     }
 
     /**
