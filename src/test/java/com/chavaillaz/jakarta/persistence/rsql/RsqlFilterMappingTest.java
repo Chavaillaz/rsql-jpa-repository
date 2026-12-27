@@ -292,6 +292,29 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("declaration!=null,id==2")).as("next to another alternative").containsExactly(1L, 2L);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"importer=gt=null", "seals=le=null"})
+    @DisplayName("refuses to order an association or an embeddable, even one of a class ordering its instances")
+    void refusesToOrderAComparableAssociation(String rsql) {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> ids(rsql))
+                .withMessageMatching("Cannot filter on property (importer with =gt=|seals with =le=)");
+    }
+
+    @Test
+    @DisplayName("orders an embeddable of a single attribute by the column holding it")
+    void ordersAnEmbeddableOfASingleAttribute() {
+        Crate light = crate(1);
+        light.tare = new Tare(5);
+        Crate heavy = crate(2);
+        heavy.tare = new Tare(10);
+        persist(light, heavy, crate(3));
+
+        assertThat(ids("tare=gt=5")).containsExactly(2L);
+        assertThat(ids("tare=le=5")).containsExactly(1L);
+        assertThat(ids("tare=ge=null")).isEmpty();
+    }
+
     /**
      * Counts the crates matching the given query, as many whichever metamodel the filter was resolved with.
      */
@@ -516,6 +539,9 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Embedded
         private @Nullable Range<String> seals;
 
+        @Embedded
+        private @Nullable Tare tare;
+
     }
 
     @Entity(name = "Barrel")
@@ -526,7 +552,7 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     @Entity(name = "Importer")
     @Table(name = "importer")
-    static class Importer {
+    static class Importer implements Comparable<Importer> {
 
         @Id
         private Long id;
@@ -536,6 +562,11 @@ class RsqlFilterMappingTest extends HibernateTest {
 
         @ElementCollection
         private Map<String, Integer> quotas = new HashMap<>();
+
+        @Override
+        public int compareTo(Importer other) {
+            return name.compareTo(other.name);
+        }
 
     }
 
@@ -614,11 +645,30 @@ class RsqlFilterMappingTest extends HibernateTest {
 
     @Exclude
     @Embeddable
-    static class Range<T> {
+    static class Range<T> implements Comparable<Range<T>> {
 
         private T first;
 
         private T last;
+
+        @Override
+        public int compareTo(Range<T> other) {
+            return first.toString().compareTo(other.first.toString());
+        }
+
+    }
+
+    @Embeddable
+    public record Tare(Integer grams) implements Comparable<Tare> {
+
+        public static Tare valueOf(String argument) {
+            return new Tare(Integer.valueOf(argument));
+        }
+
+        @Override
+        public int compareTo(Tare other) {
+            return grams.compareTo(other.grams);
+        }
 
     }
 
