@@ -15,6 +15,7 @@ import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
 import jakarta.persistence.metamodel.CollectionAttribute;
+import jakarta.persistence.metamodel.EmbeddableType;
 import jakarta.persistence.metamodel.ListAttribute;
 import jakarta.persistence.metamodel.ManagedType;
 import jakarta.persistence.metamodel.MapAttribute;
@@ -27,6 +28,7 @@ import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.time.temporal.Temporal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -382,6 +384,21 @@ final class PropertyPath {
      */
     boolean managed() {
         return managed;
+    }
+
+    /**
+     * Tells whether a database orders the compared values, as it does those of a single column: basic values, and
+     * embeddables of one of them only. The order of an entity or of any other embeddable is known to its class at most, but
+     * for a date and time whose offset is held in a column of its own, which Hibernate describes as an embeddable.
+     *
+     * @return {@code true} for values a database orders, {@code false} otherwise
+     */
+    boolean ordered() {
+        if (!managed || Temporal.class.isAssignableFrom(javaType)) {
+            return true;
+        }
+        return attribute() instanceof SingularAttribute<?, ?> singular && singular.getType() instanceof EmbeddableType<?> type
+                && type.getAttributes().stream().map(Attribute::getPersistentAttributeType).toList().equals(List.of(Attribute.PersistentAttributeType.BASIC));
     }
 
     /**

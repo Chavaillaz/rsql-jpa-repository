@@ -214,14 +214,15 @@ public final class RsqlComparison {
      *
      * @param <Y> The type of the compared values, inferred from the call site
      * @return The path of the compared property
-     * @throws IllegalArgumentException if the compared property is of a type nothing orders, such as an
-     *                                  association or an embeddable, or is a collection of them
+     * @throws IllegalArgumentException if the compared property is of a type nothing orders, or is an association or
+     *                                  an embeddable of several attributes, even of a class ordering its instances, or a
+     *                                  collection of them
      */
     @SuppressWarnings("unchecked")
     public <Y extends Comparable<? super Y>> Path<Y> orderedPath() {
         // Navigated first, so that a collection is refused as one whatever the operator compares it with
         Path<?> ordered = path();
-        if (!Comparable.class.isAssignableFrom(type())) {
+        if (!property.ordered() || !Comparable.class.isAssignableFrom(type())) {
             throw unsupported();
         }
         return (Path<Y>) ordered;

@@ -4,6 +4,7 @@ import static jakarta.persistence.AccessType.PROPERTY;
 import static java.time.ZoneOffset.UTC;
 import static java.time.temporal.ChronoField.NANO_OF_SECOND;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hibernate.annotations.TimeZoneStorageType.COLUMN;
 
 import jakarta.persistence.Access;
 import jakarta.persistence.AttributeConverter;
@@ -41,6 +42,7 @@ import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import org.hibernate.SessionFactory;
+import org.hibernate.annotations.TimeZoneStorage;
 import org.hibernate.annotations.processing.Exclude;
 import org.hibernate.cfg.Configuration;
 import org.jspecify.annotations.Nullable;
@@ -87,6 +89,7 @@ class RsqlFilterTemporalTest extends HibernateTest {
         departure.boardedAt = date;
         departure.leftAt = date.toInstant(UTC);
         departure.arrivedAt = date.atOffset(UTC);
+        departure.clearedAt = date.atOffset(UTC);
         departure.landedAt = date.atZone(UTC);
         departure.loggedAt = Timestamp.valueOf(date);
         departure.calls.add(date.toInstant(UTC));
@@ -149,6 +152,20 @@ class RsqlFilterTemporalTest extends HibernateTest {
         assertThat(ids(Departure.class, property + "=le=" + last)).containsExactly(1L);
         assertThat(ids(Departure.class, property + "=gt=" + last)).containsExactly(2L);
         assertThat(ids(Departure.class, property + "=in=(" + last + ")")).isEmpty();
+    }
+
+    /**
+     * Hibernate describes such a date and time as an embeddable of both columns, which nothing orders otherwise.
+     */
+    @Test
+    @DisplayName("orders a date and time whose offset is held in a column of its own")
+    void ordersADateAndTimeWithAnOffsetColumn() {
+        LocalDateTime noon = LocalDateTime.of(2024, 1, 1, 12, 0);
+        persist(departure(1, noon), departure(2, noon.plusHours(12)));
+
+        assertThat(ids(Departure.class, "clearedAt=gt=2024-01-01T12:00:00Z")).containsExactly(2L);
+        assertThat(ids(Departure.class, "clearedAt=le=2024-01-01T12:00:00Z")).containsExactly(1L);
+        assertThat(ids(Departure.class, "clearedAt=ge=null")).isEmpty();
     }
 
     @Test
@@ -283,6 +300,9 @@ class RsqlFilterTemporalTest extends HibernateTest {
         private @Nullable Instant leftAt;
 
         private @Nullable OffsetDateTime arrivedAt;
+
+        @TimeZoneStorage(COLUMN)
+        private @Nullable OffsetDateTime clearedAt;
 
         private @Nullable ZonedDateTime landedAt;
 

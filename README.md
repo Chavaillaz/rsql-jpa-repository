@@ -224,7 +224,8 @@ sent.
   than silently read as midnight, `2024-02-30` rather than read as March 1st, and a year of more than four digits,
   such as `300000-01-01`, rather than refused by PostgreSQL once executing the statement. A `Duration` longer than
   the nanoseconds of a `long` is refused for the same reason.
-- **A comparison ordering a property nothing orders**, such as `roaster=gt=null` on an association.
+- **A comparison ordering a property nothing orders**, such as `roaster=gt=null` on an association, or one on an
+  embeddable of several attributes, even when its class is `Comparable`: no database knows that order.
 - **A collection of entities or embeddables compared as a whole**, `null` included, such as `roaster.coffees==null`.
 - **An expression naming more than 100 attributes**, unless the dialect allows another number of them, since a few
   kilobytes are enough to send thousands of comparisons. An attribute counts one, and four times as much for each
