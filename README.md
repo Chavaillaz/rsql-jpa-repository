@@ -254,6 +254,8 @@ wrong result.
   into one, such as `price=gt=1e400`, which would otherwise be compared as the infinity it was silently read as,
   matching nothing wherever the database holds one at all and failing the statement where none does.
 - **An argument holding a NUL character**, which PostgreSQL would otherwise refuse once executing the statement.
+- **A deletion looking for an element of a collection it empties first**, such as `certifications==Organic`, see
+  [below](#combining-with-typed-queries).
 
 ## Combining with typed queries
 
@@ -276,10 +278,21 @@ collection does. Hibernate ORM works around it since its version 7.3 when it use
 `hibernate.dialect` has to name if MySQL is reached with the driver of MariaDB. With an earlier version, load the
 entities and delete them one by one, as `deleteAll(search(rsql))` does.
 
-On any database, **do not filter a deletion by a collection held in a table of its own**, be it an element collection or
-an association with a join table, as `certifications==Organic` does. Hibernate ORM empties these tables for the matching
-entities first, and then finds none of them to delete: they stay, but what their collections held is lost. Load the
-entities there as well, above all when the query comes from a consumer, which may name any property.
+On any database, **a deletion looking for an element of a collection of the deleted entities is refused** when that
+collection is held in a table of its own, be it an element collection or an association with a join table, as
+`certifications==Organic` does. Hibernate ORM empties these tables for the matching entities first, and would then find
+none of them to delete: they would stay, without what their collections held. Load the entities there as well, or map the
+collection with `@OnDelete(action = OnDeleteAction.CASCADE)`, whose rows Hibernate ORM leaves to the database since its
+version 7.2. What Hibernate ORM gets right is not refused:
+
+- the coffees which hold no certification, with `certifications==null`
+- the tasting notes of the organic coffees, whose certifications stay, with `coffee.certifications==Organic`
+- entities held in several tables, when they belong to a subclass, are softly deleted or lie in PostgreSQL, since
+  Hibernate ORM lists them before it empties anything
+
+A filter only notices what its query names. **Never delete by its negation**, nor by a `@Formula` or an operator of your
+own reading such a collection from another property, which would lose its elements without a word. An operator of your own
+comparing the collection itself is refused, whatever it looks for.
 
 ## Extending the dialect
 
