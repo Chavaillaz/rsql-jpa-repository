@@ -250,6 +250,7 @@ final class ComparisonPredicates {
         if (value instanceof Enum<?> constant) {
             return path.in(Stream.of(constant.getDeclaringClass().getEnumConstants())
                     .filter(other -> matching.test(other.ordinal() - constant.ordinal()))
+                    .map(comparison::held)
                     .toList());
         }
         // Both sides hold the very type of the compared property, which the ordered path checked to be comparable
