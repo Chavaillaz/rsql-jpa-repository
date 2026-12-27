@@ -5,7 +5,7 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
-    # Only the majors wait here, the grouped one being merged as soon as its build passes
+    # Only an update whose build fails waits here, any other being merged as soon as its build passes
     open-pull-requests-limit: 10
     groups:
       # One pull request for everything compatible, a major update coming on its own, so that it lands as its
@@ -22,6 +22,20 @@ updates:
       - dependency-name: "org.hibernate.orm:*"
         update-types: [ "version-update:semver-major" ]
       - dependency-name: "com.chavaillaz:light-jpa-repository"
+        update-types: [ "version-update:semver-major" ]
+      # The other APIs the library is written against, and the libraries an application gets with it, for the same
+      # reason
+      - dependency-name: "jakarta.cdi:jakarta.cdi-api"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "jakarta.inject:jakarta.inject-api"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "jakarta.transaction:jakarta.transaction-api"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "io.github.nstdio:rsql-parser"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "org.apache.commons:commons-lang3"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "org.jspecify:jspecify"
         update-types: [ "version-update:semver-major" ]
 
   # The actions the workflows run on, whose major tag is what is pinned, so that only the next major shows up
