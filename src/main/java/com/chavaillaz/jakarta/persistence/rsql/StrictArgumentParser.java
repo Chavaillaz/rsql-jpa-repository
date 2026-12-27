@@ -39,10 +39,11 @@ import java.util.function.Function;
  * be filtered on, plus the legacy dates and whatever else exposes a static {@code valueOf(String)} method, which
  * covers the value types of an application.
  * <p>
- * A value is read as it is written or not at all: a date time missing its seconds, an impossible day, a year of
- * more than four digits, a boolean spelled {@code yes}, a decimal no column could hold or a floating point number
- * overflowing into an infinity are refused rather than silently compared to something else, or to something the
- * database takes seconds to bind.
+ * A value is read as it is written or not at all: an impossible day, a year of more than four digits, a boolean
+ * spelled {@code yes}, a decimal no column could hold or a floating point number overflowing into an infinity are
+ * refused rather than silently compared to something else, or to something the database takes seconds to bind. The
+ * seconds of a time are left out as {@code java.time} allows it, {@code 10:00} being ten o'clock, whereas an
+ * {@link Instant} and the legacy dates require them.
  *
  * @see RsqlDialect#DEFAULT
  */

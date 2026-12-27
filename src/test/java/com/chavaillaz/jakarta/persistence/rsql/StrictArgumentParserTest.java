@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -195,6 +196,20 @@ class StrictArgumentParserTest {
         assertThat(parse("10:00:00+01:00", OffsetTime.class)).isEqualTo(OffsetTime.parse("10:00:00+01:00"));
         assertThat(parse("2024", Year.class)).isEqualTo(Year.parse("2024"));
         assertThat(parse("PT1H30M", Duration.class)).isEqualTo(Duration.parse("PT1H30M"));
+    }
+
+    @Test
+    @DisplayName("reads a time whose seconds are left out, but for an instant and the legacy dates")
+    void readsATimeWithoutSeconds() {
+        assertThat(parse("2024-01-01T10:00", LocalDateTime.class)).isEqualTo(LocalDateTime.parse("2024-01-01T10:00:00"));
+        assertThat(parse("2024-01-01T10:00Z", OffsetDateTime.class)).isEqualTo(OffsetDateTime.parse("2024-01-01T10:00:00Z"));
+        assertThat(parse("2024-01-01T10:00Z", ZonedDateTime.class)).isEqualTo(ZonedDateTime.parse("2024-01-01T10:00:00Z"));
+        assertThat(parse("10:00", LocalTime.class)).isEqualTo(LocalTime.parse("10:00:00"));
+        assertThat(parse("10:00Z", OffsetTime.class)).isEqualTo(OffsetTime.parse("10:00:00Z"));
+        assertThatExceptionOfType(DateTimeParseException.class).isThrownBy(() -> parse("2024-01-01T10:00Z", Instant.class));
+        assertThatIllegalArgumentException().isThrownBy(() -> parse("2024-01-01T10:00", Date.class));
+        assertThatIllegalArgumentException().isThrownBy(() -> parse("2024-01-01 10:00", Timestamp.class));
+        assertThatIllegalArgumentException().isThrownBy(() -> parse("10:00", Time.class));
     }
 
     @ParameterizedTest(name = "{0}")
