@@ -253,8 +253,11 @@ sent.
   before the parser recurses into them, since a few kilobytes of parentheses are otherwise enough to overflow the
   stack of the parser, of the translation and of the persistence provider alike.
 - **A string pattern holding more than `RsqlComparison.MAX_WILDCARDS` wildcards**, `*` or `%`, not counting those
-  ending it, such as `name==*e*e*e*e*x`, which can take H2 seconds to match against a single value, and **any
-  pattern matched against a string not held as text**, such as a `@Lob` one, which Hibernate would otherwise refuse
+  ending it, such as `name==*e*e*e*e*x`, which can take H2 seconds to match against a single value. The limit was chosen
+  for H2 and values of about 255 characters: the time it takes grows with the cube of their length, so that the same
+  letter repeated 1,000 times still takes it a second or two with three wildcards, and 2,000 times ten or more. The other
+  databases match such a value at once.
+- **A pattern matched against a string not held as text**, such as a `@Lob` one, which Hibernate would otherwise refuse
   to lower for the comparison, **or held as another text** by an attribute converter, which it would never match.
 - **A large object compared to anything but `null`, or ordered at all**, such as a `@Lob` string in
   `description=in=(Floral)`: PostgreSQL would compare the numbers of the objects rather than their text, and keep one more
