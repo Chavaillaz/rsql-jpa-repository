@@ -175,7 +175,8 @@ superclass declares it, as an identifier often is:
 - **A `UUID`**, written in its canonical form.
 - **A `java.time` value** in its ISO 8601 form: an `Instant` as `2024-01-01T10:00:00Z`, a `LocalDate` as
   `2024-01-01`, a `LocalDateTime` as `2024-01-01T10:00:00`, a `LocalTime` as `10:00:00`, an `OffsetDateTime`,
-  an `OffsetTime` or a `ZonedDateTime` with their offset, a `Year` as `2024` and a `Duration` as `PT1H30M`.
+  an `OffsetTime` or a `ZonedDateTime` with their offset, a `Year` as `2024` and a `Duration` as `PT1H30M`. A time may
+  leave out its seconds, `2024-01-01T10:00` being ten o'clock, but for an `Instant`.
 - **A legacy date**: a `java.util.Date` written as `2024-01-01` or `2024-01-01T10:00:00`, in the time zone of the
   server, and a `java.sql` date, time or timestamp as its own `valueOf` reads it.
 - **A value type of the application** exposing a static `valueOf(String)` method, the convention the JDK value
@@ -229,11 +230,11 @@ sent.
   with more than 38 digits before its decimal point, such as `price=lt=1e38`, or a pattern of more than 4,000
   characters, each `[` counting for three; on Oracle, a number with more than 126 such digits or closer to zero than
   `1e-130`, or a text of more than 32,767 bytes.
-- **A date or time argument written otherwise than described above**, so that `2024-01-01T10:00` is refused rather
-  than silently read as midnight, `2024-02-30` rather than read as March 1st, and a year of more than four digits,
-  such as `300000-01-01`, rather than refused by PostgreSQL once executing the statement. A `Duration` longer than
-  the nanoseconds of a `long` is refused for the same reason, and so is an offset beyond 14 hours, which no time zone has
-  today and SQL Server does not hold.
+- **A date or time argument written otherwise than described above**, so that `2024-02-30` is refused rather than read
+  as March 1st, the `2024-01-01T10:00` of a `java.util.Date` rather than silently read as midnight, and a year of more
+  than four digits, such as `300000-01-01`, rather than refused by PostgreSQL once executing the statement. A `Duration`
+  longer than the nanoseconds of a `long` is refused for the same reason, and so is an offset beyond 14 hours, which no
+  time zone has today and SQL Server does not hold.
 - **A comparison ordering a property nothing orders**, such as `roaster=gt=null` on an association, or one on an
   embeddable of several attributes, even when its class is `Comparable`: no database knows that order.
 - **A collection of entities or embeddables compared as a whole**, `null` included, such as `roaster.coffees==null`.
