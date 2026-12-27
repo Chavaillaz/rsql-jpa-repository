@@ -1,12 +1,15 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
+import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.MAX_MESSAGE_LENGTH;
 import static org.apache.commons.lang3.ClassUtils.primitiveToWrapper;
+import static org.apache.commons.lang3.StringUtils.abbreviateMiddle;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
+import cz.jirutka.rsql.parser.ParseException;
 import cz.jirutka.rsql.parser.RSQLParser;
 import cz.jirutka.rsql.parser.RSQLParserException;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
@@ -37,7 +40,7 @@ import org.jspecify.annotations.Nullable;
  * }</pre>
  * The {@link #parser()} accepts exactly the operators of the dialect, so that an operator it does not know is
  * refused while the query is parsed, before anything is translated, and {@link #parse(String)} guards the stack
- * of that parser against a query nesting its parentheses too deeply.
+ * of that parser against a query nesting its parentheses too deeply, and the logs against its longest messages.
  */
 public final class RsqlDialect {
 
@@ -253,7 +256,8 @@ public final class RsqlDialect {
      * Gets the parser converting the RSQL queries into nodes, accepting exactly the operators of this dialect.
      * <p>
      * Parse the queries sent by the API consumers with {@link #parse(String)} rather than with this parser itself,
-     * whose stack a few kilobytes of parentheses are enough to overflow.
+     * whose stack a few kilobytes of parentheses are enough to overflow, and whose messages repeat what they refuse as a
+     * whole.
      *
      * @return The parser of this dialect, shared since it is immutable
      */
@@ -263,7 +267,8 @@ public final class RsqlDialect {
 
     /**
      * Parses an RSQL query into the nodes a {@link RsqlFilter} is resolved from, refusing a query nesting its
-     * parentheses deeper than {@value #MAX_NESTING_DEPTH} levels before the parser recurses into them.
+     * parentheses deeper than {@value #MAX_NESTING_DEPTH} levels before the parser recurses into them. The message
+     * refusing a query is shortened when it repeats a long part of it.
      *
      * @param rsql The RSQL query to parse
      * @return The corresponding nodes
@@ -273,7 +278,15 @@ public final class RsqlDialect {
      */
     public Node parse(String rsql) {
         requireNestingDepth(rsql);
-        return parser.parse(rsql);
+        try {
+            return parser.parse(rsql);
+        } catch (RSQLParserException e) {
+            if (e.getMessage().length() <= MAX_MESSAGE_LENGTH) {
+                throw e;
+            }
+            // Its middle is what the parser repeats of the query, between the position and what was expected there
+            throw new RSQLParserException(new ParseException(abbreviateMiddle(e.getCause().getMessage(), "...", MAX_MESSAGE_LENGTH)));
+        }
     }
 
     /**

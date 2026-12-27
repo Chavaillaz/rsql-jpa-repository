@@ -331,7 +331,7 @@ final class PropertyPath {
         return attribute.getPersistentAttributeType() == Attribute.PersistentAttributeType.EMBEDDED;
     }
 
-    private static IllegalArgumentException unknown(String selector) {
+    static IllegalArgumentException unknown(String selector) {
         return unknown(selector, null);
     }
 

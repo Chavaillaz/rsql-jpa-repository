@@ -3,7 +3,9 @@ package com.chavaillaz.jakarta.persistence.rsql;
 import static java.time.temporal.ChronoField.NANO_OF_SECOND;
 import static org.apache.commons.lang3.ClassUtils.primitiveToWrapper;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
+import static org.apache.commons.lang3.StringUtils.length;
 import static org.apache.commons.lang3.StringUtils.stripEnd;
+import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList;
 
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -71,6 +73,12 @@ public final class RsqlComparison {
      * without writing the quarter of a megabyte a consumer is free to send into the logs of the application.
      */
     static final int MAX_QUOTED_LENGTH = 100;
+
+    /**
+     * The number of characters a message repeating what a consumer sent may hold, that of the parser or of the cause of a
+     * refusal, and the number of those of a selector, which nearly every refusal of a comparison names as a whole.
+     */
+    static final int MAX_MESSAGE_LENGTH = 500;
 
     /**
      * The databases whose driver rounds a date and time to the digits of a second they hold, any other one comparing every
@@ -376,7 +384,7 @@ public final class RsqlComparison {
             converter.toRelationalValue(value);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Cannot filter on property %s with argument '%s', which the property cannot hold"
-                    .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH)), e);
+                    .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH)), quotable(e));
         }
     }
 
@@ -451,7 +459,7 @@ public final class RsqlComparison {
             value = dialect.argumentParser().parse(argument, target);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Cannot filter on property %s with argument '%s', not a valid %s"
-                    .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH), target.getSimpleName()), e);
+                    .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH), target.getSimpleName()), quotable(e));
         }
         if (value == null) {
             // Only a parser of its own gives nothing back, the null literal having been read above: the argument
@@ -540,12 +548,22 @@ public final class RsqlComparison {
     /**
      * Builds the exception refusing this comparison, carrying what the persistence provider raised for it.
      *
-     * @param cause The exception to carry, or {@code null}
+     * @param cause The exception to carry, or {@code null}, left out when its message repeats a long argument
      * @return The exception to throw
      * @see #unsupported()
      */
     public IllegalArgumentException unsupported(@Nullable Throwable cause) {
-        return new IllegalArgumentException("Cannot filter on property %s with %s".formatted(selector(), operator()), cause);
+        return new IllegalArgumentException("Cannot filter on property %s with %s".formatted(selector(), operator()), quotable(cause));
+    }
+
+    /**
+     * Leaves out the cause of a refusal when it repeats a long argument, itself or in a cause of its own.
+     *
+     * @param cause The exception raised for the comparison, or {@code null}
+     * @return The exception to carry, or {@code null}
+     */
+    private static @Nullable Throwable quotable(@Nullable Throwable cause) {
+        return getThrowableList(cause).stream().anyMatch(raised -> length(raised.getMessage()) > MAX_MESSAGE_LENGTH) ? null : cause;
     }
 
 }

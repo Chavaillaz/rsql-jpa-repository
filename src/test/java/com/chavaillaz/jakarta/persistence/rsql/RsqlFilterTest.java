@@ -9,6 +9,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRG
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
 import static jakarta.persistence.criteria.JoinType.LEFT;
 import static org.apache.commons.lang3.StringUtils.substringBefore;
+import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,6 +32,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
@@ -238,6 +241,34 @@ class RsqlFilterTest extends HibernateTest {
                         .startsWith("Cannot filter on unknown property caffeine")
                         .endsWith("...")
                         .hasSizeLessThan(200));
+        assertThatIllegalArgumentException()
+                .as("whatever a resolution naming the whole selector, such as that of a repository, says of it")
+                .isThrownBy(() -> names(selector + "==high", unknown -> {
+                    throw new IllegalArgumentException("Cannot sort or filter on unknown property " + unknown);
+                }))
+                .satisfies(refusal -> assertThat(refusal.getMessage().length()).isLessThan(200));
+    }
+
+    /**
+     * A query parameter takes hundreds of kilobytes, here where the tilde stands, which the refusal would otherwise repeat,
+     * and each of its causes once more.
+     */
+    @ParameterizedTest(name = "{0} with a long run of {1}")
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "strength~==strong | .",
+            "strength=~=5      | x",
+            "name=='~          | x",
+            "strength==~       | x",
+            "lot=gt=~          | x"})
+    @DisplayName("refuses a query without repeating the long part of it, neither itself nor in a cause")
+    void repeatsNoLongPart(String rsql, String part) {
+        String query = rsql.replace("~", part.repeat(200_000));
+
+        assertThatThrownBy(() -> names(query))
+                .isInstanceOfAny(IllegalArgumentException.class, RSQLParserException.class)
+                .satisfies(refusal -> assertThat(getThrowableList(refusal))
+                        .extracting(raised -> raised.getMessage().length())
+                        .allMatch(length -> length < 700));
     }
 
     @Test
