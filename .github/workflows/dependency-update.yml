@@ -75,6 +75,7 @@ jobs:
           # the snapshot published after an update of the Maven dependencies, the builds of the pull request having
           # passed on what was just merged
           gh workflow run code-quality.yml --repo "$GITHUB_REPOSITORY" --ref master
+          gh workflow run databases.yml --repo "$GITHUB_REPOSITORY" --ref master
           gh workflow run dependency-check.yml --repo "$GITHUB_REPOSITORY" --ref master
           case "$BRANCH" in
             dependabot/maven/*) gh workflow run maven-publish.yml --repo "$GITHUB_REPOSITORY" --ref master ;;
