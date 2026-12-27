@@ -225,10 +225,15 @@ sent.
   read as, such as a `Calendar` or a `byte[]`.
 - **An argument the mapping of its property cannot hold**, such as a string an attribute converter stores as the
   number it spells, which Hibernate would otherwise refuse while binding the statement.
+- **An argument the database in use does not hold**, which would otherwise fail the statement: on SQL Server, a number
+  with more than 38 digits before its decimal point, such as `price=lt=1e38`, or a pattern of more than 4,000
+  characters, each `[` counting for three; on Oracle, a number with more than 126 such digits or closer to zero than
+  `1e-130`, or a text of more than 32,767 bytes.
 - **A date or time argument written otherwise than described above**, so that `2024-01-01T10:00` is refused rather
   than silently read as midnight, `2024-02-30` rather than read as March 1st, and a year of more than four digits,
   such as `300000-01-01`, rather than refused by PostgreSQL once executing the statement. A `Duration` longer than
-  the nanoseconds of a `long` is refused for the same reason.
+  the nanoseconds of a `long` is refused for the same reason, and so is an offset beyond 14 hours, which no time zone has
+  today and SQL Server does not hold.
 - **A comparison ordering a property nothing orders**, such as `roaster=gt=null` on an association, or one on an
   embeddable of several attributes, even when its class is `Comparable`: no database knows that order.
 - **A collection of entities or embeddables compared as a whole**, `null` included, such as `roaster.coffees==null`.

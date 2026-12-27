@@ -12,6 +12,7 @@ import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
@@ -28,12 +29,16 @@ import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.RSQLParserException;
+import cz.jirutka.rsql.parser.ast.Arity;
+import cz.jirutka.rsql.parser.ast.ComparisonOperator;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
@@ -47,6 +52,15 @@ import com.chavaillaz.jakarta.persistence.repository.example.TastingNoteEntity;
  */
 @DisplayName("RsqlFilter")
 class RsqlFilterTest extends HibernateTest {
+
+    /**
+     * A dialect holding two operators of an application, which compare the value and the pattern an argument is read as.
+     */
+    private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT
+            .withOperator(new ComparisonOperator("=holds=", Arity.nary(1)),
+                    comparison -> comparison.criteriaBuilder().equal(comparison.path(), comparison.value()))
+            .withOperator(new ComparisonOperator("=like=", Arity.nary(1)),
+                    comparison -> comparison.criteriaBuilder().like(comparison.path(), comparison.pattern(comparison.arguments().get(0))));
 
     @BeforeAll
     static void setupAll() {
@@ -97,6 +111,66 @@ class RsqlFilterTest extends HibernateTest {
     void evaluatesACollectionInASubquery() {
         assertThat(names("notes.flavour==Citrus;notes.flavour==Floral")).containsExactly(YIRGACHEFFE);
         assertThat(names("cupping.cuppedBy.name==\"Moka Brothers\"")).containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+    }
+
+    /**
+     * What fails a statement only shows on its database, whereas the refusal shows on any.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "org.hibernate.dialect.SQLServerDialect, 38, 1000, 1333",
+            "org.hibernate.dialect.OracleDialect, 126, 130, 32767"})
+    @DisplayName("refuses a number or a pattern the database in use does not hold, which would fail the statement")
+    void refusesWhatTheDatabaseDoesNotHold(String dialect, int digits, int decimals, int brackets) {
+        try (SessionFactory factory = sessionFactoryOf(dialect, CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class)) {
+            translate(factory, "price=gt=-" + "9".repeat(digits) + ".9");
+            translate(factory, "price=in=(0e1000,1e-" + decimals + ")");
+            translate(factory, "name=='" + "[".repeat(brackets) + "'");
+            translate(factory, "description=holds=" + "x".repeat(40_000));
+
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> translate(factory, "price=gt=-1e" + digits))
+                    .withMessage("Cannot filter on property price with argument '-1e%d', which the property cannot hold", digits);
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> translate(factory, "price=in=(10,1e" + digits + ")"))
+                    .withMessageEndingWith("which the property cannot hold");
+            assertThatIllegalArgumentException()
+                    .as("SQL Server is sent three characters for each bracket")
+                    .isThrownBy(() -> translate(factory, "name!='" + "[".repeat(brackets + 1) + "'"));
+            assertThatIllegalArgumentException()
+                    .as("and an operator of its own builds no such pattern either, even for a large object")
+                    .isThrownBy(() -> translate(factory, "description=like='" + "[".repeat(brackets + 1) + "'"));
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"price=gt=1e-131", "name=in=(Geisha,%s)", "name=lt=%s"})
+    @DisplayName("refuses a number too close to zero for Oracle, and any text of more bytes than it compares")
+    void refusesWhatOracleDoesNotHold(String rsql) {
+        try (SessionFactory factory = sessionFactoryOf("org.hibernate.dialect.OracleDialect", CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class)) {
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> translate(factory, rsql.formatted("é".repeat(16_384))))
+                    .withMessageEndingWith("which the property cannot hold");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"org.hibernate.dialect.H2Dialect", "org.hibernate.dialect.MySQLDialect", "org.hibernate.dialect.PostgreSQLDialect"})
+    @DisplayName("takes any number and any text on a database holding them")
+    void takesWhatTheDatabaseHolds(String dialect) {
+        try (SessionFactory factory = sessionFactoryOf(dialect, CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class)) {
+            assertThatNoException().isThrownBy(() -> translate(factory, "price=in=(1e1000,1e-1000);name==" + "x".repeat(40_000)));
+        }
+    }
+
+    /**
+     * Translates a filter on the coffees without running it.
+     */
+    private static void translate(SessionFactory factory, String rsql) {
+        CriteriaBuilder criteriaBuilder = factory.getCriteriaBuilder();
+        CriteriaQuery<CoffeeEntity> query = criteriaBuilder.createQuery(CoffeeEntity.class);
+        RsqlFilter.of(DIALECT.parse(rsql), CoffeeEntity.class, factory.getMetamodel(), DIALECT, UnaryOperator.identity())
+                .toPredicate(criteriaBuilder, query, query.from(CoffeeEntity.class));
     }
 
     private static <E> RsqlFilter<E> filter(EntityManager entityManager, Class<E> entityType, String rsql) {

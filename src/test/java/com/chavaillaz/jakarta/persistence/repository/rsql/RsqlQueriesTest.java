@@ -796,17 +796,22 @@ class RsqlQueriesTest extends HibernateTest {
 
         ComparisonOperator size = new ComparisonOperator("=size=", Arity.nary(1));
         ComparisonOperator any = new ComparisonOperator("=any=", Arity.nary(0));
+        ComparisonOperator tastes = new ComparisonOperator("=tastes=", Arity.nary(1));
         RsqlDialect dialect = RsqlDialect.DEFAULT
                 .withOperator(size, comparison -> comparison.criteriaBuilder().equal(
                         comparison.criteriaBuilder().size(comparison.parent().get("notes")),
                         comparison.parse(comparison.arguments().get(0), Integer.class)))
-                .withOperator(any, comparison -> comparison.criteriaBuilder().conjunction());
+                .withOperator(any, comparison -> comparison.criteriaBuilder().conjunction())
+                .withOperator(tastes, comparison -> comparison.criteriaBuilder().like(
+                        ((From<?, ?>) comparison.parent()).join("notes").get("flavour"),
+                        comparison.pattern(comparison.arguments().get(0))));
 
         assertThat(countWith(dialect, "notes=size=0")).as("Xigera has no note, which is a size too").isOne();
         assertThat(countWith(dialect, "roaster.coffees.notes=size=2")).as("each roaster roasts a coffee having two").isEqualTo(7);
         assertThat(countWith(dialect, "roaster.name=any=;roaster.coffees.notes.flavour=any="))
                 .as("Xigera has no roaster, which nothing asks for")
                 .isEqualTo(8);
+        assertThat(countWith(dialect, "notes=tastes=Cit*")).as("a collection the operator joins itself, building a pattern").isEqualTo(3);
     }
 
     @Test

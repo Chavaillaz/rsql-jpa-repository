@@ -198,6 +198,26 @@ class StrictArgumentParserTest {
     }
 
     @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"+14:00", "-14:00"})
+    @DisplayName("reads an offset of up to 14 hours")
+    void readsAnOffset(String offset) {
+        assertThat(parse("2024-01-01T10:00:00" + offset, OffsetDateTime.class)).isEqualTo(OffsetDateTime.parse("2024-01-01T10:00:00" + offset));
+        assertThat(parse("2024-01-01T10:00:00" + offset, ZonedDateTime.class)).isEqualTo(ZonedDateTime.parse("2024-01-01T10:00:00" + offset));
+        assertThat(parse("10:00:00" + offset, OffsetTime.class)).isEqualTo(OffsetTime.parse("10:00:00" + offset));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"+14:00:01", "-14:01", "+18:00"})
+    @DisplayName("rejects an offset beyond 14 hours, which no time zone has today and SQL Server does not hold")
+    void rejectsAnOutsizedOffset(String offset) {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> parse("2024-01-01T10:00:00" + offset, OffsetDateTime.class))
+                .withMessage("Expected an offset within 14 hours, got " + offset);
+        assertThatIllegalArgumentException().isThrownBy(() -> parse("2024-01-01T10:00:00" + offset, ZonedDateTime.class));
+        assertThatIllegalArgumentException().isThrownBy(() -> parse("10:00:00" + offset, OffsetTime.class));
+    }
+
+    @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"2024-02-30", "2024-1-1", "2024-01-01T10:00:00"})
     @DisplayName("rejects a java.time argument written in any other form")
     void rejectsAJavaTimeArgumentWrittenOtherwise(String argument) {

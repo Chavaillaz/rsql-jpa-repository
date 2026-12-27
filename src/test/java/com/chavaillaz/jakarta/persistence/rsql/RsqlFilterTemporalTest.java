@@ -44,7 +44,6 @@ import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import org.hibernate.SessionFactory;
 import org.hibernate.annotations.TimeZoneStorage;
 import org.hibernate.annotations.processing.Exclude;
-import org.hibernate.cfg.Configuration;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -193,12 +192,7 @@ class RsqlFilterTemporalTest extends HibernateTest {
             "org.hibernate.dialect.H2Dialect, 999999999"})
     @DisplayName("cuts the digits of a time the driver of the database would round, and no other, for an operator of its own as well")
     void cutsATime(String dialect, int nanoseconds) {
-        try (SessionFactory factory = new Configuration()
-                .addAnnotatedClass(Departure.class)
-                .setProperty("hibernate.dialect", dialect)
-                .setProperty("hibernate.boot.allow_jdbc_metadata_access", "false")
-                .setProperty("hibernate.hbm2ddl.auto", "none")
-                .buildSessionFactory()) {
+        try (SessionFactory factory = sessionFactoryOf(dialect, Departure.class)) {
             assertThat(nanoseconds(factory, "boardedAt=at=2024-01-01T23:59:59.999999999")).isEqualTo(nanoseconds);
             assertThat(nanoseconds(factory, "leftAt=at=2024-01-01T23:59:59.999999999Z")).isEqualTo(nanoseconds);
             assertThat(nanoseconds(factory, "arrivedAt=at=2024-01-01T23:59:59.999999999+02:00")).isEqualTo(nanoseconds);
