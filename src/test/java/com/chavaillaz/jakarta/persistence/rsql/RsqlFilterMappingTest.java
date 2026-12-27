@@ -6,6 +6,7 @@ import static jakarta.persistence.FetchType.LAZY;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.hibernate.type.SqlTypes.CHAR;
 import static org.hibernate.type.SqlTypes.NCHAR;
 
@@ -63,6 +64,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
+import com.chavaillaz.jakarta.persistence.repository.TestDatabase;
 
 /**
  * Filters entities mapped in ways the coffees are not, which Hibernate translates differently: some of their rows are
@@ -567,6 +569,23 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("weight=ge=null")).as("nor is ordered against a null").isEmpty();
     }
 
+    @Test
+    @DisplayName("compares and orders an enumeration held in a column of fixed length without the spaces padding it")
+    void comparesAPaddedEnumeration() {
+        assumeThat(TestDatabase.NAME).as("a database whose check constraint ignores the padding").isNotEqualTo("h2");
+        for (Weight weight : Weight.values()) {
+            Crate crate = crate(weight.ordinal() + 1L);
+            crate.paddedWeight = weight;
+            persist(crate);
+        }
+
+        assertThat(ids("paddedWeight==LIGHT")).containsExactly(1L);
+        assertThat(ids("paddedWeight!=LIGHT")).containsExactly(2L, 3L);
+        assertThat(ids("paddedWeight=in=(LIGHT,HEAVY)")).containsExactly(1L, 3L);
+        assertThat(ids("paddedWeight=gt=LIGHT")).containsExactly(2L, 3L);
+        assertThat(ids("paddedWeight=le=LIGHT")).containsExactly(1L);
+    }
+
     enum Weight {
         LIGHT, MEDIUM, HEAVY
     }
@@ -627,6 +646,11 @@ class RsqlFilterMappingTest extends HibernateTest {
         @JdbcTypeCode(CHAR)
         @Convert(converter = SealingConverter.class)
         private @Nullable String sealedMark;
+
+        @Column(length = 8)
+        @Enumerated(STRING)
+        @JdbcTypeCode(CHAR)
+        private @Nullable Weight paddedWeight;
 
         @Convert(converter = PaddingConverter.class)
         private @Nullable String code;
