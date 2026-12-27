@@ -157,6 +157,11 @@ of its elements instead, as `roaster.coffees.name==Geisha` does.
   flavour, not those having no note. A collection of basic values has no value when it is empty: `certifications==null`
   matches the entities holding no certification, and `certifications!=null` those holding one.
 
+A text held in a column of fixed length is compared without the spaces padding it, as long as its attribute is mapped to
+such a column, with `@JdbcTypeCode(SqlTypes.CHAR)` or `SqlTypes.NCHAR`. Hibernate takes any other one for an ordinary
+string, the padding being part of it on H2, SQL Server and Oracle, where `code==AB*` finds it, but not `code==AB`.
+Oracle still orders the text along with its padding, `code=gt=AB` finding `AB` as well.
+
 Conditions are combined with `;` (and), `,` (or) and parentheses, as the RSQL specification describes.
 
 ### Arguments

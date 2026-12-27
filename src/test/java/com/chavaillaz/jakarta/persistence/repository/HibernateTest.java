@@ -8,6 +8,7 @@ import jakarta.persistence.EntityTransaction;
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -19,6 +20,7 @@ import org.hibernate.boot.Metadata;
 import org.hibernate.boot.MetadataSources;
 import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
+import org.hibernate.cfg.Configuration;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -85,6 +87,33 @@ public abstract class HibernateTest {
         }
 
         log.debug("Session factory started for {}", Stream.of(types).map(Class::getSimpleName).toList());
+    }
+
+    /**
+     * Creates a session factory of a database it never connects to, for what depends on nothing but its dialect.
+     *
+     * @param dialect The class name of the dialect of that database
+     * @param types   The entity types to map
+     * @return The session factory, to close once done
+     */
+    protected static SessionFactory sessionFactoryOf(String dialect, Class<?>... types) {
+        return sessionFactoryOf(Map.of("hibernate.dialect", dialect), types);
+    }
+
+    /**
+     * Creates a session factory of a database it never connects to, for what depends on nothing but its settings.
+     *
+     * @param settings The settings of Hibernate, among them the dialect of that database
+     * @param types    The entity types to map
+     * @return The session factory, to close once done
+     */
+    protected static SessionFactory sessionFactoryOf(Map<String, String> settings, Class<?>... types) {
+        Configuration configuration = new Configuration()
+                .setProperty("hibernate.boot.allow_jdbc_metadata_access", "false")
+                .setProperty("hibernate.hbm2ddl.auto", "none");
+        settings.forEach(configuration::setProperty);
+        Stream.of(types).forEach(configuration::addAnnotatedClass);
+        return configuration.buildSessionFactory();
     }
 
     @AfterAll
