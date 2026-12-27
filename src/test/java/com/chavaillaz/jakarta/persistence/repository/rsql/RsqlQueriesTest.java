@@ -482,7 +482,7 @@ class RsqlQueriesTest extends HibernateTest {
         assertThatIllegalArgumentException()
                 .as("16 KB exhausted the heap, before any statement was issued")
                 .isThrownBy(() -> count(roundTrip.repeat(1000) + "name==" + GEISHA))
-                .withMessage("Cannot filter on property %s...: nested over more than 10 attributes", roundTrip.repeat(7).substring(0, 97));
+                .withMessage("Cannot filter on unknown property %s...", roundTrip.repeat(7).substring(0, 97));
         assertThatIllegalArgumentException()
                 .as("whether or not the attributes exist, none of them being looked up")
                 .isThrownBy(() -> count("father.".repeat(10) + "name==" + GEISHA))

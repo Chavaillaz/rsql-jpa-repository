@@ -206,10 +206,11 @@ well, which a database can evaluate along with that of the collection.
 A malformed expression raises the `RSQLParserException` of the parser, and everything below an
 `IllegalArgumentException`, both before any statement is issued: they are mistakes of the API consumer, to be
 answered with a `400 Bad Request` rather than with a `500`, a stack overflow, a multi-second bind or a silently
-wrong result.
+wrong result. Neither their messages nor those of their causes repeat more than a few hundred characters of what was
+sent.
 
-- **A selector that is not searchable**, that names an attribute the entity does not have, or that reaches through
-  an attribute having none, such as `name.origin`.
+- **A selector that is not searchable**, that names an attribute the entity does not have, that reaches through an
+  attribute having none, such as `name.origin`, or that is longer than 500 characters.
 - **A selector nested over more than 10 attributes**, as a sort refuses one: associations leading back to the entity,
   as in `roaster.coffees.roaster.coffees.name`, would otherwise let a consumer repeat them until the joins of a few
   kilobytes of selector exhaust the memory of the application.

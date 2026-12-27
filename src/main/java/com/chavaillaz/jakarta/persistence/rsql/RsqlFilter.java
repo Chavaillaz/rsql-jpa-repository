@@ -1,6 +1,7 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
 import static com.chavaillaz.jakarta.persistence.rsql.PropertyPath.COLLECTION_FACTOR;
+import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.MAX_MESSAGE_LENGTH;
 import static com.chavaillaz.jakarta.persistence.rsql.RsqlComparison.MAX_QUOTED_LENGTH;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
 
@@ -176,6 +177,10 @@ public final class RsqlFilter<E> {
 
             @Override
             public ResolvedNode<E> visit(ComparisonNode node, Boolean alternative) {
+                if (node.getSelector().length() > MAX_MESSAGE_LENGTH) {
+                    // No property has such a path, and every message naming it, that of a repository included, would repeat it
+                    throw PropertyPath.unknown(node.getSelector());
+                }
                 return compare(node, alternative, entityType, metamodel, dialect, selectors);
             }
 
