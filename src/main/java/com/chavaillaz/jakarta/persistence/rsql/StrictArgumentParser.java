@@ -21,7 +21,9 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
 import java.time.Year;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.temporal.TemporalAccessor;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +62,12 @@ final class StrictArgumentParser {
     private static final int YEAR_LENGTH = 4;
 
     /**
+     * The number of seconds a time may be ahead of UTC or behind it, 14 hours being the largest offset a time zone has
+     * today, and the largest one SQL Server holds, failing a statement binding any other.
+     */
+    private static final int MAX_OFFSET = 14 * 60 * 60;
+
+    /**
      * The parser of each supported type, keyed by the type itself rather than by an assignable one, so that a
      * value is only ever read as the very type the compared property holds.
      */
@@ -85,10 +93,10 @@ final class StrictArgumentParser {
             entry(Instant.class, argument -> Instant.parse(requireYear(argument))),
             entry(LocalDate.class, argument -> LocalDate.parse(requireYear(argument))),
             entry(LocalDateTime.class, argument -> LocalDateTime.parse(requireYear(argument))),
-            entry(OffsetDateTime.class, argument -> OffsetDateTime.parse(requireYear(argument))),
-            entry(ZonedDateTime.class, argument -> ZonedDateTime.parse(requireYear(argument))),
+            entry(OffsetDateTime.class, argument -> requireOffset(OffsetDateTime.parse(requireYear(argument)))),
+            entry(ZonedDateTime.class, argument -> requireOffset(ZonedDateTime.parse(requireYear(argument)))),
             entry(LocalTime.class, LocalTime::parse),
-            entry(OffsetTime.class, OffsetTime::parse),
+            entry(OffsetTime.class, argument -> requireOffset(OffsetTime.parse(argument))),
             entry(Year.class, StrictArgumentParser::parseYear),
             entry(Duration.class, StrictArgumentParser::parseDuration));
 
@@ -256,6 +264,21 @@ final class StrictArgumentParser {
             throw new IllegalArgumentException("Expected a year of %d digits, got %s".formatted(YEAR_LENGTH, argument));
         }
         return argument;
+    }
+
+    /**
+     * Checks that a time is within 14 hours of UTC, see {@link #MAX_OFFSET}.
+     *
+     * @param time The time read from the argument
+     * @return The very same time
+     * @throws IllegalArgumentException if it has a larger offset
+     */
+    private static TemporalAccessor requireOffset(TemporalAccessor time) {
+        ZoneOffset offset = ZoneOffset.from(time);
+        if (Math.abs(offset.getTotalSeconds()) > MAX_OFFSET) {
+            throw new IllegalArgumentException("Expected an offset within 14 hours, got " + offset);
+        }
+        return time;
     }
 
     /**

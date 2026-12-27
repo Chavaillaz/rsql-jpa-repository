@@ -455,6 +455,23 @@ class RsqlFilterMappingTest extends HibernateTest {
         return held;
     }
 
+    /**
+     * Oracle is sent two bytes for each character of such a text, where a letter of ASCII takes one otherwise.
+     */
+    @Test
+    @DisplayName("refuses a national text of more bytes than Oracle compares")
+    void refusesALongNationalText() {
+        try (SessionFactory factory = sessionFactoryOf("org.hibernate.dialect.OracleDialect", Importer.class)) {
+            CriteriaBuilder criteriaBuilder = factory.getCriteriaBuilder();
+            CriteriaQuery<Importer> query = criteriaBuilder.createQuery(Importer.class);
+            RsqlFilter<Importer> filter = RsqlFilter.of(RsqlDialect.DEFAULT.parse("name=gt=" + "x".repeat(16_384)), Importer.class, factory.getMetamodel());
+
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> filter.toPredicate(criteriaBuilder, query, query.from(Importer.class)))
+                    .withMessageEndingWith("which the property cannot hold");
+        }
+    }
+
     @Test
     @DisplayName("compares exactly a string an attribute converter stores as another text, refusing a pattern on it")
     void comparesAStringStoredAsAnother() {

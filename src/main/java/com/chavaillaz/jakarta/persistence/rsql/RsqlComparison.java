@@ -1,11 +1,14 @@
 package com.chavaillaz.jakarta.persistence.rsql;
 
+import static java.nio.charset.StandardCharsets.UTF_16;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoField.NANO_OF_SECOND;
 import static org.apache.commons.lang3.ClassUtils.primitiveToWrapper;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
 import static org.apache.commons.lang3.StringUtils.length;
 import static org.apache.commons.lang3.StringUtils.stripEnd;
 import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList;
+import static org.hibernate.type.SqlTypes.isCharacterType;
 
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -14,6 +17,9 @@ import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.ParameterExpression;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.Attribute;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.charset.Charset;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.temporal.Temporal;
@@ -375,22 +381,66 @@ public final class RsqlComparison {
      * Checks that the mapping of the compared property can convert a value into the one its column holds, which
      * an attribute converter is free to refuse: a string a converter stores as the number it spells would
      * otherwise fail the statement while binding it, with the very exception raised here, which an API layer
-     * answers with a 500.
+     * answers with a 500. So would a value the database in use does not hold.
      *
      * @param argument The argument the value was read from, which the message quotes
      * @param value    The value to convert
-     * @throws IllegalArgumentException if the converter of the property refuses the value
+     * @throws IllegalArgumentException if the converter of the property refuses the value, or if the database does not hold
+     *                                  what it is converted into
      */
     private void requireConvertible(String argument, Object value) {
         BasicValueConverter<Object, ?> converter = converter();
-        if (converter == null) {
-            return;
-        }
         try {
-            converter.toRelationalValue(value);
+            requireHeld(converter == null ? value : converter.toRelationalValue(value));
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Cannot filter on property %s with argument '%s', which the property cannot hold"
                     .formatted(selector(), abbreviate(argument, MAX_QUOTED_LENGTH)), quotable(e));
+        }
+    }
+
+    /**
+     * Checks that the database in use holds a value, which would otherwise fail the statement: SQL Server holds the 38 digits
+     * of a number before its decimal point, and Oracle 126 of them, no number closer to zero than 1e-130 and no text of more
+     * than 32,767 bytes, but for a large object.
+     *
+     * @param stored The value the column of the compared property would hold, {@code null} for none
+     * @throws IllegalArgumentException if the database in use does not hold the value
+     */
+    private void requireHeld(@Nullable Object stored) {
+        Dialect database = database();
+        JdbcMapping mapping = mapping();
+        if (stored instanceof String text && mapping != null && isCharacterType(mapping.getJdbcType().getDdlTypeCode())) {
+            // The order mark of UTF-16 makes room for the dot the pattern of a padded text starts with
+            requireNoLongText(text, mapping.getJdbcType().isNationalized() ? UTF_16 : UTF_8);
+        }
+        if (stored instanceof Number number && mapping != null && mapping.getJdbcType().isDecimal()) {
+            BigDecimal decimal = switch (number) {
+                case BigDecimal exact -> exact;
+                case BigInteger integer -> new BigDecimal(integer);
+                default -> BigDecimal.valueOf(number.doubleValue());
+            };
+            int digits = decimal.precision() - decimal.scale();
+            boolean held = switch (database) {
+                case OracleDialect oracle -> digits <= 126 && digits > -130;
+                case AbstractTransactSQLDialect transact -> digits <= 38;
+                case null, default -> true;
+            };
+            if (!held && decimal.signum() != 0) {
+                throw new IllegalArgumentException("Expected a number the database holds, got one around 1e" + (digits - 1));
+            }
+        }
+    }
+
+    /**
+     * Refuses a text of more bytes than Oracle compares, which would fail the statement whatever it is compared to.
+     *
+     * @param text    The text to check
+     * @param charset What Oracle is sent the text in, a national one taking two bytes for each character
+     * @throws IllegalArgumentException if Oracle is the database in use and does not compare the text
+     */
+    private void requireNoLongText(String text, Charset charset) {
+        if (database() instanceof OracleDialect && text.getBytes(charset).length > 32_767) {
+            throw new IllegalArgumentException("Cannot filter on property %s with a text of more than 32767 bytes".formatted(selector()));
         }
     }
 
@@ -554,12 +604,13 @@ public final class RsqlComparison {
      * <p>
      * A pattern holding a NUL character is refused as well: the predicate of an operator of its own builds its
      * {@code like} from a raw argument, which no {@link #parse(String, Class)} has read. A bracket stands for itself, also
-     * on SQL Server, where the pattern escapes it.
+     * on SQL Server, where the pattern escapes it. SQL Server fails a statement holding a pattern of more than 4,000
+     * characters, and Oracle one of more than 32,767 bytes, which is refused there, whatever it is matched against.
      *
      * @param argument The argument to turn into a pattern
      * @return The corresponding pattern
-     * @throws IllegalArgumentException if the argument holds more wildcards than {@link #MAX_WILDCARDS}, or holds
-     *                                  a NUL character
+     * @throws IllegalArgumentException if the argument holds more wildcards than {@link #MAX_WILDCARDS} or a NUL character,
+     *                                  or if the database in use matches no pattern as long
      */
     public String pattern(String argument) {
         requireNoNul(argument);
@@ -570,8 +621,16 @@ public final class RsqlComparison {
             throw new IllegalArgumentException("Cannot filter on property %s with a pattern of more than %d wildcards".formatted(selector(), MAX_WILDCARDS));
         }
         String pattern = argument.replace('*', '%');
-        // A set holding nothing but the bracket, which would otherwise start one, such as [a-e]
-        return database() instanceof AbstractTransactSQLDialect ? pattern.replace("[", "[[]") : pattern;
+        Dialect database = database();
+        if (database instanceof AbstractTransactSQLDialect) {
+            // A set holding nothing but the bracket, which would otherwise start one, such as [a-e]
+            pattern = pattern.replace("[", "[[]");
+            if (pattern.length() > database.getMaxNVarcharLength()) {
+                throw new IllegalArgumentException("Cannot filter on property %s with a pattern of more than %d characters".formatted(selector(), database.getMaxNVarcharLength()));
+            }
+        }
+        requireNoLongText(pattern, UTF_8);
+        return pattern;
     }
 
     /**
