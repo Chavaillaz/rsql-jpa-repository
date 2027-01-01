@@ -398,6 +398,21 @@ class RsqlFilterMappingTest extends HibernateTest {
     }
 
     /**
+     * Hibernate does not support the left join an empty collection is found with in a subquery starting from an entity
+     * of the query, and finds nothing instead where an embeddable holds the collection.
+     */
+    @Test
+    @DisplayName("asks with a null whether a collection of an embeddable is empty")
+    void comparesACollectionOfAnEmbeddableToNull() {
+        Crate fragile = crate(1);
+        fragile.handling.precautions.add("Fragile");
+        persist(fragile, crate(2));
+
+        assertThat(ids("handling.precautions==null")).containsExactly(2L);
+        assertThat(ids("handling.precautions=in=(Fragile,null)")).containsExactly(1L, 2L);
+    }
+
+    /**
      * Java lowers the sigma ending a word, and a dotted capital I, otherwise than most databases do.
      */
     @Test
@@ -755,6 +770,9 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Embedded
         private @Nullable Tare tare;
 
+        @Embedded
+        private Handling handling = new Handling();
+
     }
 
     @Entity(name = "Barrel")
@@ -883,6 +901,14 @@ class RsqlFilterMappingTest extends HibernateTest {
         public int compareTo(Range<T> other) {
             return first.toString().compareTo(other.first.toString());
         }
+
+    }
+
+    @Embeddable
+    static class Handling {
+
+        @ElementCollection
+        private List<String> precautions = new ArrayList<>();
 
     }
 
