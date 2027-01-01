@@ -16,7 +16,6 @@ import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 import jakarta.persistence.LockModeType;
@@ -38,7 +37,6 @@ import cz.jirutka.rsql.parser.RSQLParserException;
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
 import cz.jirutka.rsql.parser.ast.RSQLOperators;
-import org.hibernate.Version;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -223,8 +221,6 @@ class RsqlQueriesTest extends HibernateTest {
     @Test
     @DisplayName("looks a collection behind another one up in a subquery of the latter, rather than joining both")
     void nestsTheSubqueriesOfTheCollections() {
-        assumeThat(Version.getVersionString()).as("a version able to run such a query again").doesNotStartWith("7.1.");
-
         assertThat(count("roaster.coffees.notes.flavour==Jasmine")).isEqualTo(4);
 
         assertThat(statements()).singleElement(STRING)
@@ -232,8 +228,7 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     /**
-     * Hibernate looks for the plan of a query among those of the queries it already ran, comparing it to them, which
-     * its version 7.1 fails to do once a subquery starts from a join of another one.
+     * Hibernate looks for the plan of a query among those of the queries it already ran, comparing it to them.
      */
     @Test
     @DisplayName("runs the same query twice when it looks a collection up behind an association")

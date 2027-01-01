@@ -21,10 +21,6 @@ import jakarta.persistence.Table;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Root;
-import jakarta.persistence.metamodel.EntityType;
-import jakarta.persistence.metamodel.Metamodel;
-import jakarta.persistence.metamodel.SingularAttribute;
-import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -55,7 +51,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.chavaillaz.jakarta.persistence.repository.HibernateTest;
 
 /**
- * Filters on dates and times, which the versions of Hibernate do not report alike, nor the databases hold.
+ * Filters on dates and times, which the databases do not hold alike.
  */
 @DisplayName("RsqlFilter on dates and times")
 class RsqlFilterTemporalTest extends HibernateTest {
@@ -111,9 +107,6 @@ class RsqlFilterTemporalTest extends HibernateTest {
         });
     }
 
-    /**
-     * Hibernate before 7.3 reports such a date as the type of {@code java.sql} it binds it as, written otherwise.
-     */
     @ParameterizedTest
     @ValueSource(strings = {"packedAt", "sentAt", "voyage.arrivedAt", "stops", "signatures"})
     @DisplayName("reads a java.util.Date in the documented formats, wherever the entity declares it")
@@ -122,17 +115,6 @@ class RsqlFilterTemporalTest extends HibernateTest {
 
         assertThat(ids(property + "=ge=2024-06-01")).containsExactly(2L);
         assertThat(ids(property + "==2024-01-01T10:00:00")).containsExactly(1L);
-    }
-
-    @Test
-    @DisplayName("reads a java.util.Date as one even where Hibernate reports what it binds it as, as it did before 7.3")
-    void readsADateReportedAsATimestamp() {
-        EntityType<Shipment> shipment = sessionFactory.getMetamodel().entity(Shipment.class);
-        SingularAttribute<?, ?> packedAt = answering(SingularAttribute.class, shipment.getSingularAttribute("packedAt"), "getJavaType", Timestamp.class);
-        Metamodel metamodel = answering(Metamodel.class, sessionFactory.getMetamodel(), "managedType",
-                answering(EntityType.class, shipment, "getAttribute", packedAt));
-
-        assertThat(PropertyPath.resolve(metamodel, Shipment.class, "packedAt", "packedAt").javaType()).isEqualTo(Date.class);
     }
 
     @ParameterizedTest
@@ -217,14 +199,6 @@ class RsqlFilterTemporalTest extends HibernateTest {
         RsqlFilter.of(dialect.parse(rsql), Departure.class, factory.getMetamodel(), dialect, UnaryOperator.identity())
                 .toPredicate(factory.getCriteriaBuilder(), query, query.from(Departure.class));
         return values.get(0) instanceof Timestamp timestamp ? timestamp.getNanos() : ((Temporal) values.get(0)).get(NANO_OF_SECOND);
-    }
-
-    /**
-     * Answers like the given object, but for a single method.
-     */
-    private static <T> T answering(Class<T> type, T object, String method, Object answer) {
-        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
-                (proxy, called, arguments) -> called.getName().equals(method) ? answer : called.invoke(object, arguments)));
     }
 
     /**

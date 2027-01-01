@@ -4,7 +4,6 @@ import static jakarta.persistence.ConstraintMode.NO_CONSTRAINT;
 import static jakarta.persistence.InheritanceType.JOINED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
-import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.hibernate.annotations.OnDeleteAction.CASCADE;
 
 import jakarta.persistence.CollectionTable;
@@ -33,7 +32,6 @@ import java.util.function.UnaryOperator;
 
 import cz.jirutka.rsql.parser.ast.Arity;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
-import org.hibernate.Version;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.SoftDelete;
 import org.hibernate.annotations.processing.Exclude;
@@ -102,7 +100,6 @@ class RsqlFilterDeletionTest extends HibernateTest {
     @Test
     @DisplayName("deletes by an element of a collection whose rows the database deletes along with the entity")
     void deletesByAnElementLeftToTheDatabase() {
-        assumeThat(Version.getVersionString()).as("a version leaving them to the database").doesNotStartWith("7.0.").doesNotStartWith("7.1.");
         Importer importer = numbered(new Importer(), 1);
         importer.labels.add("Closed");
         persist(importer, numbered(new Importer(), 2));

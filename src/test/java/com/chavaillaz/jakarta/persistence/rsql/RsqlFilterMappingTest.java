@@ -54,6 +54,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.hibernate.SessionFactory;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.Nationalized;
+import org.hibernate.annotations.SQLRestriction;
 import org.hibernate.annotations.SoftDelete;
 import org.hibernate.annotations.processing.Exclude;
 import org.jspecify.annotations.Nullable;
@@ -68,8 +69,8 @@ import com.chavaillaz.jakarta.persistence.repository.TestDatabase;
 
 /**
  * Filters entities mapped in ways the coffees are not, which Hibernate translates differently: some of their rows are
- * softly deleted, or missing where the database does not enforce a foreign key, they have subtypes, they share generic
- * superclasses and embeddables, and they hold strings in columns of fixed length.
+ * softly deleted, hidden by a restriction, or missing where the database does not enforce a foreign key, they have
+ * subtypes, they share generic superclasses and embeddables, and they hold strings in columns of fixed length.
  */
 @DisplayName("RsqlFilter on other mappings")
 class RsqlFilterMappingTest extends HibernateTest {
@@ -80,7 +81,7 @@ class RsqlFilterMappingTest extends HibernateTest {
     private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT.withOperator(new ComparisonOperator("=missing=", Arity.nary(0)),
             comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
 
-    private static final Class<?>[] ENTITIES = {Barrel.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class};
+    private static final Class<?>[] ENTITIES = {Barrel.class, Carrier.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class};
 
     @BeforeAll
     static void setupAll() {
@@ -109,6 +110,13 @@ class RsqlFilterMappingTest extends HibernateTest {
     private static Crate crate(Crate crate, long id) {
         crate.id = id;
         return crate;
+    }
+
+    private static Barrel barrel(long id, Weight weight, String wood) {
+        Barrel barrel = new Barrel();
+        barrel.wood = wood;
+        crate(barrel, id).weight = weight;
+        return barrel;
     }
 
     private static Crate crate(long id, Importer importer) {
@@ -147,6 +155,13 @@ class RsqlFilterMappingTest extends HibernateTest {
         inspection.grade = grade;
         inspection.certificate = "C" + id;
         return inspection;
+    }
+
+    private static Carrier carrier(long id, @Nullable Integer closedIn) {
+        Carrier carrier = new Carrier();
+        carrier.id = id;
+        carrier.closedIn = closedIn;
+        return carrier;
     }
 
     private static Check check(@Nullable String grade) {
@@ -293,6 +308,21 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(count("lastInspection==null")).isEqualTo(2);
         assertThat(count("lastInspection!=null,id==1")).isEqualTo(2);
         assertThat(count("lastInspection.grade==null")).as("what is behind it being null as well").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("compares an association whose row a restriction hides as one that is not set")
+    void comparesAHiddenAssociation() {
+        Crate waiting = crate(1);
+        Crate shipped = crate(2);
+        Crate abandoned = crate(3);
+        shipped.carrier = carrier(1, null);
+        abandoned.carrier = carrier(2, 1998);
+        persist(shipped.carrier, abandoned.carrier, waiting, shipped, abandoned);
+
+        assertThat(ids("carrier==null")).containsExactly(1L, 3L);
+        assertThat(ids("carrier=notnull=")).containsExactly(2L);
+        assertThat(count("carrier!=null,id==1")).isEqualTo(2);
     }
 
     /**
@@ -581,8 +611,27 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(correlated).containsExactly(2L);
     }
 
+    @Test
+    @DisplayName("counts the leaves of a joined hierarchy by what they inherit as by what they hold themselves")
+    void countsTheLeavesOfAJoinedHierarchy() {
+        persist(barrel(1, Weight.HEAVY, "Chestnut"), barrel(2, Weight.LIGHT, "Oak"), barrel(3, Weight.HEAVY, "Pine"), barrel(4, Weight.LIGHT, "Pine"));
+
+        Long barrels = inTransaction(entityManager -> {
+            CriteriaBuilder criteriaBuilder = entityManager.getCriteriaBuilder();
+            CriteriaQuery<Long> query = criteriaBuilder.createQuery(Long.class);
+            Root<Barrel> root = query.from(Barrel.class);
+            query.select(criteriaBuilder.count(root)).where(barrels(entityManager, "(weight==HEAVY,wood==Oak);wood!=Pine").toPredicate(criteriaBuilder, query, root));
+            return entityManager.createQuery(query).getSingleResult();
+        });
+        assertThat(barrels).isEqualTo(2);
+    }
+
     private static RsqlFilter<Barrel> fragileBarrels(EntityManager entityManager) {
-        return RsqlFilter.of(RsqlDialect.DEFAULT.parse("labels==Fragile"), Barrel.class, entityManager.getMetamodel());
+        return barrels(entityManager, "labels==Fragile");
+    }
+
+    private static RsqlFilter<Barrel> barrels(EntityManager entityManager, String rsql) {
+        return RsqlFilter.of(RsqlDialect.DEFAULT.parse(rsql), Barrel.class, entityManager.getMetamodel());
     }
 
     /**
@@ -660,6 +709,9 @@ class RsqlFilterMappingTest extends HibernateTest {
         @ManyToOne
         private @Nullable Inspection lastInspection;
 
+        @ManyToOne(fetch = LAZY)
+        private @Nullable Carrier carrier;
+
         @OneToOne(mappedBy = "crate")
         private @Nullable Declaration declaration;
 
@@ -708,6 +760,21 @@ class RsqlFilterMappingTest extends HibernateTest {
     @Entity(name = "Barrel")
     @Table(name = "barrel")
     static class Barrel extends Crate {
+
+        private @Nullable String wood;
+
+    }
+
+    @Entity(name = "Carrier")
+    @Table(name = "carrier")
+    @SQLRestriction("closed_in is null")
+    static class Carrier {
+
+        @Id
+        private Long id;
+
+        @Column(name = "closed_in")
+        private @Nullable Integer closedIn;
 
     }
 
