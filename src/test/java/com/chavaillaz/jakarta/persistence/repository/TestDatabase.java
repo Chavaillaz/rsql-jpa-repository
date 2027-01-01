@@ -33,7 +33,7 @@ public final class TestDatabase {
      * @return The settings reaching the selected database, none for H2
      * @throws IllegalArgumentException if the selected database is none of the supported ones
      */
-    static synchronized Map<String, Object> settings() {
+    static synchronized Map<String, String> settings() {
         if ("h2".equals(NAME)) {
             return Map.of();
         }

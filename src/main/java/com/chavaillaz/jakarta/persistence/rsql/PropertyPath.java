@@ -43,7 +43,7 @@ import org.hibernate.persister.collection.CollectionPersister;
 import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.query.sqm.mutation.internal.cte.CteMutationStrategy;
 import org.hibernate.query.sqm.mutation.spi.SqmMultiTableMutationStrategy;
-import org.hibernate.sql.ast.SqlAstJoinType;
+import org.hibernate.sql.ast.spi.query.from.SqlAstJoinType;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -198,8 +198,9 @@ final class PropertyPath {
     /**
      * Decides how each attribute of a path is navigated, walking it backwards since an embeddable only has to be
      * joined when something behind it is. An association is left joined, what is behind one that is not set being null,
-     * but not where the path goes through a collection behind it, an element of which has to exist: Hibernate supports no
-     * outer join there in a subquery starting from a join of another query.
+     * but not where the path goes through a collection behind it, an element of which has to exist: a subquery then
+     * starts from that association, where Hibernate would otherwise read the entity leading to it once more, or supports
+     * no outer join when an embeddable holds it.
      *
      * @param attributes  The attributes of the path, in order
      * @param rowCompared {@code true} to join the compared association as well, {@code false} to read it as a plain path
@@ -253,9 +254,10 @@ final class PropertyPath {
 
     /**
      * Tells whether Hibernate joins the row of the compared association rather than reading its foreign key, which may
-     * lead to a row softly deleted, hidden by a restriction or missing. It would inner join it, and drop the entities
-     * having none, so that the path left joins it instead. An association mapped by its other side has no foreign key to
-     * read, and is left joined by Hibernate itself, but not always where that side shares the identifier of this one.
+     * lead to a row softly deleted, hidden by a restriction or missing. It would inner join it, a softly deleted one
+     * even to compare it to {@code null} alone, and drop the entities having none, so that the path left joins it
+     * instead. An association mapped by its other side has no foreign key to read, and is left joined by Hibernate
+     * itself, but not always where that side shares the identifier of this one.
      *
      * @param metamodel  The metamodel the attributes were looked up in
      * @param entityType The type of the managed entity, which the path starts from

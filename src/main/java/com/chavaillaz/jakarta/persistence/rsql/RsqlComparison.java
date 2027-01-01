@@ -36,9 +36,9 @@ import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.dialect.SQLServerDialect;
 import org.hibernate.metamodel.mapping.JdbcMapping;
 import org.hibernate.query.criteria.HibernateCriteriaBuilder;
-import org.hibernate.query.sqm.NodeBuilder;
-import org.hibernate.query.sqm.tree.domain.SqmPath;
-import org.hibernate.query.sqm.tree.predicate.SqmComparisonPredicate;
+import org.hibernate.query.sqm.spi.NodeBuilder;
+import org.hibernate.query.sqm.tree.spi.domain.SqmPath;
+import org.hibernate.query.sqm.tree.spi.predicate.SqmComparisonPredicate;
 import org.hibernate.type.ConvertedBasicType;
 import org.hibernate.type.descriptor.converter.spi.BasicValueConverter;
 import org.jspecify.annotations.Nullable;
@@ -372,7 +372,7 @@ public final class RsqlComparison {
             return 3;
         }
         Dialect database = database();
-        return database != null && ROUNDING.stream().anyMatch(type -> type.isInstance(database)) ? database.getDefaultTimestampPrecision() : 9;
+        return database != null && ROUNDING.stream().anyMatch(type -> type.isInstance(database)) ? database.getTypeSizingProfile().defaultTimestampPrecision() : 9;
     }
 
     /**
@@ -616,8 +616,8 @@ public final class RsqlComparison {
         if (database instanceof AbstractTransactSQLDialect) {
             // A set holding nothing but the bracket, which would otherwise start one, such as [a-e]
             pattern = pattern.replace("[", "[[]");
-            if (pattern.length() > database.getMaxNVarcharLength()) {
-                throw new IllegalArgumentException("Cannot filter on property %s with a pattern of more than %d characters".formatted(selector(), database.getMaxNVarcharLength()));
+            if (pattern.length() > database.getTypeSizingProfile().maxNVarcharLength()) {
+                throw new IllegalArgumentException("Cannot filter on property %s with a pattern of more than %d characters".formatted(selector(), database.getTypeSizingProfile().maxNVarcharLength()));
             }
         }
         requireNoLongText(pattern, UTF_8);

@@ -186,7 +186,7 @@ class RsqlFilterTest extends HibernateTest {
             CriteriaDelete<E> delete = criteriaBuilder.createCriteriaDelete(entityType);
             Root<E> root = delete.from(entityType);
             delete.where(filter(entityManager, entityType, rsql).toPredicate(criteriaBuilder, delete, root));
-            return entityManager.createQuery(delete).executeUpdate();
+            return entityManager.createStatement(delete).execute();
         });
     }
 
@@ -201,7 +201,7 @@ class RsqlFilterTest extends HibernateTest {
             CriteriaUpdate<TastingNoteEntity> update = criteriaBuilder.createCriteriaUpdate(TastingNoteEntity.class);
             Root<TastingNoteEntity> root = update.from(TastingNoteEntity.class);
             update.set("flavour", "Smoky").where(filter(entityManager, TastingNoteEntity.class, rsql).toPredicate(criteriaBuilder, update, root));
-            return entityManager.createQuery(update).executeUpdate();
+            return entityManager.createStatement(update).execute();
         });
 
         int deleted = delete(TastingNoteEntity.class, "coffee.roaster.coffees.notes.flavour==Smoky");

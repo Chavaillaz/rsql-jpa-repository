@@ -123,7 +123,7 @@ final class ComparisonPredicates {
      * @return The corresponding expression, {@code null} for a property having no value
      */
     private static Expression<String> unpadded(CriteriaBuilder criteriaBuilder, Expression<String> path) {
-        return criteriaBuilder.<String>selectCase()
+        return criteriaBuilder.selectCase(String.class)
                 .when(criteriaBuilder.isNotNull(path), criteriaBuilder.trim(TRAILING, criteriaBuilder.concat(criteriaBuilder.literal("."), path)));
     }
 

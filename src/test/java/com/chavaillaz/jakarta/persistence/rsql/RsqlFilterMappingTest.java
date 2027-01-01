@@ -76,10 +76,13 @@ import com.chavaillaz.jakarta.persistence.repository.TestDatabase;
 class RsqlFilterMappingTest extends HibernateTest {
 
     /**
-     * A dialect holding an operator of an application, which matches what has no value as some of the default ones do.
+     * A dialect holding an operator of an application, which matches what has no value as some of the default ones do,
+     * and reading a carrier from its identifier.
      */
-    private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT.withOperator(new ComparisonOperator("=missing=", Arity.nary(0)),
-            comparison -> comparison.criteriaBuilder().isNull(comparison.path()));
+    private static final RsqlDialect DIALECT = RsqlDialect.DEFAULT
+            .withOperator(new ComparisonOperator("=missing=", Arity.nary(0)),
+                    comparison -> comparison.criteriaBuilder().isNull(comparison.path()))
+            .withArgumentType(Carrier.class, id -> carrier(Long.parseLong(id), null));
 
     private static final Class<?>[] ENTITIES = {Barrel.class, Carrier.class, Crate.class, Declaration.class, Importer.class, Inspection.class, Region.class};
 
@@ -323,6 +326,7 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("carrier==null")).containsExactly(1L, 3L);
         assertThat(ids("carrier=notnull=")).containsExactly(2L);
         assertThat(count("carrier!=null,id==1")).isEqualTo(2);
+        assertThat(ids("carrier=in=(null,1)")).as("next to one that is set").containsExactly(1L, 2L, 3L);
     }
 
     /**

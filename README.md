@@ -16,8 +16,8 @@ have to pull in the RSQL parser and the translation of its expressions into crit
 ## Requirements
 
 - **Java 21** or later
-- **Jakarta Persistence 3.2**
-- **Hibernate ORM 7.4.15** or a later 7.x as the provider, such as the one Quarkus 3.40.2 or Spring Boot 4.1.3 brings
+- **Jakarta Persistence 4.0**
+- **Hibernate ORM 8.0.0.CR2** or a later 8.x as the provider, such as the one Quarkus 4.0.2 brings
 
 Hibernate is the only one to bring, except on the [module path](#installation): it is a provided dependency, as it is
 for the base library, and it is not interchangeable, the translation reading the Hibernate query tree to refuse an

@@ -161,7 +161,7 @@ class RsqlFilterDeletionTest extends HibernateTest {
             CriteriaDelete<E> delete = criteriaBuilder.createCriteriaDelete(entityType);
             Root<E> root = delete.from(entityType);
             delete.where(filter(entityManager, entityType, rsql).toPredicate(criteriaBuilder, delete, root));
-            return entityManager.createQuery(delete).executeUpdate();
+            return entityManager.createStatement(delete).execute();
         });
     }
 
@@ -176,7 +176,7 @@ class RsqlFilterDeletionTest extends HibernateTest {
             Subquery<Long> subquery = delete.subquery(Long.class);
             Root<Invoice> invoice = subquery.from(Invoice.class);
             subquery.select(invoice.get(association).get("id")).where(filter(entityManager, Invoice.class, rsql).toJoinedPredicate(criteriaBuilder, subquery, invoice));
-            return entityManager.createQuery(delete.where(root.get("id").in(subquery))).executeUpdate();
+            return entityManager.createStatement(delete.where(root.get("id").in(subquery))).execute();
         });
     }
 

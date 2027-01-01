@@ -261,8 +261,8 @@ class RsqlQueriesTest extends HibernateTest {
     }
 
     /**
-     * Hibernate locks the entities of a query holding an outer join in a further statement, which does not check again
-     * that they still match, so that two workers could claim the same one.
+     * Hibernate may lock the entities of a query holding an outer join in a further statement, which does not check
+     * again that they still match, so that two workers could claim the same one.
      */
     @Test
     @DisplayName("joins nothing on a query taking a lock")

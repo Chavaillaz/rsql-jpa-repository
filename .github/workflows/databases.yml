@@ -43,4 +43,4 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Test on the earliest Hibernate ORM the README requires
-        run: mvn -B verify -Dhibernate.version=7.4.15.Final
+        run: mvn -B verify -Dhibernate.version=8.0.0.CR2
