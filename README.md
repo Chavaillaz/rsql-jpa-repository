@@ -273,6 +273,11 @@ sent.
 - **A deletion looking for an element of a collection it empties first**, such as `certifications==Organic`, see
   [below](#combining-with-typed-queries).
 
+Since its version 7.1, Hibernate ORM keeps the plans of the last 2,048 queries, those of the filters included. A list of
+another length is another query, and a search with one of 2,000 arguments leaves about 2 MB there, so that a few hundred
+filters within all these limits can fill the memory of an application. Lower `hibernate.query.plan_cache_max_size`, to
+128 for instance, when the filters come from consumers the application does not trust.
+
 ## Combining with typed queries
 
 `toSearchCriteria(String)` translates an RSQL query into that very `Criteria`, a blank or `null` one matching every
