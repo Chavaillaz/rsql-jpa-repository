@@ -19,10 +19,10 @@ have to pull in the RSQL parser and the translation of its expressions into crit
 - **Jakarta Persistence 3.2**
 - **Hibernate ORM 7.4.15** or a later 7.x as the provider, such as the one Quarkus 3.40.2 or Spring Boot 4.1.3 brings
 
-Hibernate is the only one to bring: it is a provided dependency, as it is for the base library, and it is not
-interchangeable, the translation reading the Hibernate query tree to refuse an argument the attribute converter of
-a property cannot hold. The base library and the [rsql-parser](https://github.com/nstdio/rsql-parser) the
-expressions are parsed with come with the artifact.
+Hibernate is the only one to bring, except on the [module path](#installation): it is a provided dependency, as it is
+for the base library, and it is not interchangeable, the translation reading the Hibernate query tree to refuse an
+argument the attribute converter of a property cannot hold. The base library and the
+[rsql-parser](https://github.com/nstdio/rsql-parser) the expressions are parsed with come with the artifact.
 
 ## Installation
 
@@ -37,6 +37,10 @@ The dependency is available in maven central (see badge for version):
 
 See the base library's [installation instructions](https://github.com/chavaillaz/light-jpa-repository#installation)
 for the Hibernate and static metamodel setup both artifacts rely on.
+
+An application on the module path requires `com.chavaillaz.jakarta.persistence.rsql` and, outside a container, also has
+to bring `jakarta.cdi:jakarta.cdi-api`: it does not start without this API and the Jakarta Interceptors coming with it,
+which the module of Jakarta Transactions requires.
 
 ### Snapshots
 

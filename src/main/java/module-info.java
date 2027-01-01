@@ -11,7 +11,8 @@
  * which the jar keeps as long as it is not renamed, and transitively, the API exposing the nodes and operators it
  * parses. Hibernate, which the implementation reads the query tree of, is required by the automatic module name of its
  * jar. The warnings of javac against requiring such automatic modules, and against requiring one transitively, are
- * suppressed: neither offers another module to require. The application brings Hibernate along.
+ * suppressed: neither offers another module to require. The application brings Hibernate along, and the CDI API outside
+ * a container, which the module of Jakarta Transactions requires with the Jakarta Interceptors it brings.
  */
 @SuppressWarnings({"requires-automatic", "requires-transitive-automatic"})
 module com.chavaillaz.jakarta.persistence.rsql {
