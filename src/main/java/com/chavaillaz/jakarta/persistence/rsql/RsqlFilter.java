@@ -365,8 +365,8 @@ public final class RsqlFilter<E> {
      * <p>
      * A deletion looking for an element of a collection the deleted entities hold in a table of their own is refused, be
      * it an element collection or an association with a join table: Hibernate empties that table for the matching
-     * entities first, and would then find none of them to delete, or others. From its version 7.2 on, it leaves that to
-     * the database where {@link org.hibernate.annotations.OnDelete} tells that the foreign key of the table cascades.
+     * entities first, and would then find none of them to delete, or others. It leaves that to the database where
+     * {@link org.hibernate.annotations.OnDelete} tells that the foreign key of the table cascades.
      * <p>
      * Only what the query names is noticed: never delete by the negation of this predicate, nor by a formula or an
      * operator of your own reading such a table from another property. An operator of your own comparing the collection

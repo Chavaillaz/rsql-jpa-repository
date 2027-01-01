@@ -5,9 +5,6 @@ import static jakarta.persistence.criteria.JoinType.INNER;
 import static jakarta.persistence.criteria.JoinType.LEFT;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
-import static org.apache.commons.lang3.reflect.TypeUtils.containsTypeVariables;
-import static org.apache.commons.lang3.reflect.TypeUtils.getTypeArguments;
-import static org.apache.commons.lang3.reflect.TypeUtils.unrollVariables;
 
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
@@ -23,11 +20,7 @@ import jakarta.persistence.metamodel.Metamodel;
 import jakarta.persistence.metamodel.PluralAttribute;
 import jakarta.persistence.metamodel.SetAttribute;
 import jakarta.persistence.metamodel.SingularAttribute;
-import java.lang.reflect.Field;
-import java.lang.reflect.Member;
-import java.lang.reflect.Method;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
+import jakarta.persistence.metamodel.Type;
 import java.time.temporal.Temporal;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -37,9 +30,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
-import org.hibernate.Version;
 import org.hibernate.metamodel.MappingMetamodel;
 import org.hibernate.metamodel.mapping.EntityAssociationMapping;
 import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
@@ -153,7 +144,7 @@ final class PropertyPath {
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
         List<Step> steps = steps(attributes, compared.isAssociation() && isRowCompared(metamodel, entityType, attributes));
-        return new PropertyPath(selector, steps, javaTypeOf(entityType, attributes), isNestable(metamodel, entityType, attributes));
+        return new PropertyPath(selector, steps, javaTypeOf(compared), isNestable(metamodel, entityType, attributes));
     }
 
     /**
@@ -188,53 +179,20 @@ final class PropertyPath {
      * @return The corresponding managed type, or {@code null} when nothing can be navigated behind the attribute
      */
     private static @Nullable ManagedType<?> navigableType(Attribute<?, ?> attribute) {
-        jakarta.persistence.metamodel.Type<?> type = attribute instanceof PluralAttribute<?, ?, ?> plural
+        Type<?> type = attribute instanceof PluralAttribute<?, ?, ?> plural
                 ? plural.getElementType()
                 : ((SingularAttribute<?, ?>) attribute).getType();
         return type instanceof ManagedType<?> managed ? managed : null;
     }
 
     /**
-     * Gets the Java type of the compared values, which is the element type of a collection. Hibernate before 7.3 reports
-     * a {@link java.util.Date} as the type of {@code java.sql} it binds it as, whose arguments are written otherwise.
+     * Gets the Java type of the compared values, which is the element type of a collection.
      *
-     * @param entityType The type of the managed entity, which the path starts from
-     * @param attributes The attributes of the path, in order
+     * @param compared The compared attribute
      * @return The corresponding type
      */
-    private static Class<?> javaTypeOf(Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
-        Class<?> type = compared instanceof PluralAttribute<?, ?, ?> plural ? plural.getBindableJavaType() : compared.getJavaType();
-        boolean date = java.util.Date.class.isAssignableFrom(type) && declaredTypeOf(entityType, attributes) == java.util.Date.class;
-        return date ? java.util.Date.class : type;
-    }
-
-    /**
-     * Gets the type the compared attribute is declared with, the one of its elements for a collection. A type parameter
-     * is replaced by what the entity sets for it, or the attribute leading to a generic embeddable.
-     *
-     * @param entityType The type of the managed entity, which the path starts from
-     * @param attributes The attributes of the path, in order
-     * @return The corresponding type, or {@code null} when nothing tells it
-     */
-    private static @Nullable Type declaredTypeOf(Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        int last = attributes.size() - 1;
-        Attribute<?, ?> attribute = attributes.get(last);
-        Member member = attribute.getJavaMember();
-        Type declared = switch (member) {
-            case Field field -> field.getGenericType();
-            case Method getter -> getter.getGenericReturnType();
-            case null, default -> null;
-        };
-        if (attribute.isCollection() && declared instanceof ParameterizedType collection) {
-            Type[] arguments = collection.getActualTypeArguments();
-            declared = arguments[arguments.length - 1];
-        }
-        if (declared == null || !containsTypeVariables(declared)) {
-            return declared;
-        }
-        Type owner = last == 0 ? entityType : declaredTypeOf(entityType, attributes.subList(0, last));
-        return owner == null ? null : unrollVariables(getTypeArguments(owner, member.getDeclaringClass()), declared);
+    private static Class<?> javaTypeOf(Attribute<?, ?> compared) {
+        return compared instanceof PluralAttribute<?, ?, ?> plural ? plural.getBindableJavaType() : compared.getJavaType();
     }
 
     /**
@@ -268,8 +226,7 @@ final class PropertyPath {
     /**
      * Tells whether each collection of a path can be looked up in a subquery starting from an entity or a join of the
      * query it belongs to. Hibernate left joins a softly deleted collection whatever it is asked, which it does not
-     * support there, and its version 7.1 fails with a {@link ClassCastException} when it compares two queries holding a
-     * subquery that starts from a join, which it does to find the plan of a query it already ran.
+     * support there.
      *
      * @param metamodel  The metamodel the attributes were looked up in
      * @param entityType The type of the managed entity, which the path starts from
@@ -277,7 +234,7 @@ final class PropertyPath {
      * @return {@code true} if the collections can be looked up that way, {@code false} otherwise
      */
     private static boolean isNestable(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        return !Version.getVersionString().startsWith("7.1.") && IntStream.range(0, attributes.size())
+        return IntStream.range(0, attributes.size())
                 .filter(position -> attributes.get(position).isCollection())
                 .mapToObj(position -> mappingOf(metamodel, entityType, attributes.subList(0, position + 1)))
                 .noneMatch(PropertyPath::isLeftJoined);
@@ -489,7 +446,7 @@ final class PropertyPath {
 
     /**
      * Tells whether Hibernate empties a collection along with the entities to delete, which hold it in a table of its own.
-     * From version 7.2 on, it leaves that to the database when the foreign key of the table cascades the deletion.
+     * It leaves that to the database when the foreign key of the table cascades the deletion.
      *
      * @param deleted    The entity to delete
      * @param collection The collection
@@ -498,8 +455,7 @@ final class PropertyPath {
     private static boolean isEmptiedWith(EntityPersister deleted, CollectionPersister collection) {
         EntityPersister owner = collection.getOwnerEntityPersister();
         boolean held = deleted.isTypeOrSuperType(owner) || owner.isTypeOrSuperType(deleted);
-        boolean cascaded = collection.isCascadeDeleteEnabled() && Stream.of("7.0.", "7.1.").noneMatch(Version.getVersionString()::startsWith);
-        return held && !collection.isOneToMany() && !cascaded;
+        return held && !collection.isOneToMany() && !collection.isCascadeDeleteEnabled();
     }
 
     /**

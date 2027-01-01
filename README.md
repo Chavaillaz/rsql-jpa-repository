@@ -17,7 +17,7 @@ have to pull in the RSQL parser and the translation of its expressions into crit
 
 - **Java 21** or later
 - **Jakarta Persistence 3.2**
-- **Hibernate ORM 7.x** as the provider
+- **Hibernate ORM 7.4.15** or a later 7.x as the provider, such as the one Quarkus 3.40.2 or Spring Boot 4.1.3 brings
 
 Hibernate is the only one to bring: it is a provided dependency, as it is for the base library, and it is not
 interchangeable, the translation reading the Hibernate query tree to refuse an argument the attribute converter of
@@ -131,10 +131,10 @@ elements themselves, such as the `blend.share` of a blend component. A selector 
 not have, or reaching through an attribute that has none, such as `name.origin`, is rejected.
 
 An association or an embeddable named as the last attribute of a selector is compared as a whole, which only the
-`null` argument and the null operators do: `roaster==null` matches the entities having no roaster, a softly deleted
-one counting as none, and `roaster=notnull=` those having one. A collection of entities or embeddables, on the other
-hand, is rejected as one, `roaster.coffees==null` comparing nothing an argument can be read as; compare an attribute
-of its elements instead, as `roaster.coffees.name==Geisha` does.
+`null` argument and the null operators do: `roaster==null` matches the entities having no roaster, one softly deleted
+or hidden by an `@SQLRestriction` counting as none, and `roaster=notnull=` those having one. A collection of entities
+or embeddables, on the other hand, is rejected as one, `roaster.coffees==null` comparing nothing an argument can be
+read as; compare an attribute of its elements instead, as `roaster.coffees.name==Geisha` does.
 
 ### Operators
 
@@ -277,10 +277,10 @@ sent.
 - **A deletion looking for an element of a collection it empties first**, such as `certifications==Organic`, see
   [below](#combining-with-typed-queries).
 
-Since its version 7.1, Hibernate ORM keeps the plans of the last 2,048 queries, those of the filters included. A list of
-another length is another query, and a search with one of 2,000 arguments leaves about 2 MB there, so that a few hundred
-filters within all these limits can fill the memory of an application. Lower `hibernate.query.plan_cache_max_size`, to
-128 for instance, when the filters come from consumers the application does not trust.
+Hibernate ORM keeps the plans of the last 2,048 queries, those of the filters included. A list of another length is
+another query, and a search with one of 2,000 arguments leaves about 2 MB there, so that a few hundred filters within
+all these limits can fill the memory of an application. Lower `hibernate.query.plan_cache_max_size`, to 128 for
+instance, when the filters come from consumers the application does not trust.
 
 ## Combining with typed queries
 
@@ -301,16 +301,15 @@ reaching through an association are evaluated in an `exists` subquery as well, a
 same operator.
 
 MySQL refuses a deletion or an update reading the table it changes, as one reaching through an association or a
-collection does. Hibernate ORM works around it since its version 7.3 when it uses its `MySQLDialect`, which
-`hibernate.dialect` has to name if MySQL is reached with the driver of MariaDB. With an earlier version, load the
-entities and delete them one by one, as `deleteAll(search(rsql))` does.
+collection does. Hibernate ORM works around it when it uses its `MySQLDialect`, which `hibernate.dialect` has to name if
+MySQL is reached with the driver of MariaDB.
 
 On any database, **a deletion looking for an element of a collection of the deleted entities is refused** when that
 collection is held in a table of its own, be it an element collection or an association with a join table, as
 `certifications==Organic` does. Hibernate ORM empties these tables for the matching entities first, and would then find
-none of them to delete: they would stay, without what their collections held. Load the entities there as well, or map the
-collection with `@OnDelete(action = OnDeleteAction.CASCADE)`, whose rows Hibernate ORM leaves to the database since its
-version 7.2. What Hibernate ORM gets right is not refused:
+none of them to delete: they would stay, without what their collections held. Load the entities and delete them one by
+one, as `deleteAll(search(rsql))` does, or map the collection with `@OnDelete(action = OnDeleteAction.CASCADE)`, whose
+rows Hibernate ORM leaves to the database. What Hibernate ORM gets right is not refused:
 
 - the coffees which hold no certification, with `certifications==null`
 - the tasting notes of the organic coffees, whose certifications stay, with `coffee.certifications==Organic`
