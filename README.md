@@ -275,19 +275,21 @@ sent.
 
 ## Combining with typed queries
 
-`toCriteria(Node)` translates a non-blank RSQL query, parsed by `parse(String)` within that nesting limit, into that
-very `Criteria`, so that a repository method can combine it with a `Restriction` or criteria of its own, such as a
-scope the API consumers must not escape:
+`toSearchCriteria(String)` translates an RSQL query into that very `Criteria`, a blank or `null` one matching every
+entity, so that a repository method can combine it with a `Restriction` or criteria of its own, such as a scope the
+API consumers must not escape:
 
 ```java
 public PaginationResult<CoffeeEntity> searchFromOrigin(String origin, String rsql, Pageable pageable) {
-    return search(Restriction.equal(CoffeeEntity_.origin, origin), toCriteria(parse(rsql)), pageable);
+    return search(Restriction.equal(CoffeeEntity_.origin, origin), toSearchCriteria(rsql), pageable);
 }
 ```
 
-These criteria can restrict any query, a deletion or one taking a lock included, since they join nothing on it: the
-comparisons reaching through an association are evaluated in an `exists` subquery as well, a single one for those
-combined by the same operator.
+These criteria left join the associations on the query, as `search(String, Pageable)` does, which only suits a search,
+a cursor or a count. Restrict a deletion or a query taking a lock with `toCriteria(Node)` instead, as in
+`deleteAll(toCriteria(parse(rsql)))`, `parse(String)` refusing a blank query. Its criteria join nothing: the comparisons
+reaching through an association are evaluated in an `exists` subquery as well, a single one for those combined by the
+same operator.
 
 MySQL refuses a deletion or an update reading the table it changes, as one reaching through an association or a
 collection does. Hibernate ORM works around it since its version 7.3 when it uses its `MySQLDialect`, which
