@@ -31,3 +31,16 @@ jobs:
 
       - name: Test on ${{ matrix.database }}
         run: mvn -B verify -Ddatabase=${{ matrix.database }}
+
+  hibernate:
+    name: earliest hibernate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up
+        uses: ./.github/actions/setup
+
+      - name: Test on the earliest Hibernate ORM the README requires
+        run: mvn -B verify -Dhibernate.version=7.4.15.Final
