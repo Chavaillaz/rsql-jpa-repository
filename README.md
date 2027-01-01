@@ -419,7 +419,8 @@ Every pull request, and every push to `master`, is built that way on Java 21 and
 support version, with the coverage of the tests measured, and failing once they cover less than 80% of the lines
 or of the branches of the library: `mvn clean -Pcoverage verify` writes the same report to `target/site/jacoco`,
 the `clean` keeping the data of an earlier build out of it. The [databases](.github/workflows/databases.yml)
-workflow runs the tests on PostgreSQL, SQL Server and Oracle too.
+workflow runs the tests on PostgreSQL, SQL Server and Oracle too, and on H2 with the earliest version of Hibernate ORM
+the library requires.
 
 ### Releasing
 
