@@ -97,20 +97,14 @@ final class PropertyPath {
 
     private final Class<?> javaType;
 
-    private final boolean plural;
-
-    private final boolean managed;
-
     private final boolean nestable;
 
     private final boolean joins;
 
-    private PropertyPath(String selector, List<Step> steps, Class<?> javaType, boolean plural, boolean managed, boolean nestable) {
+    private PropertyPath(String selector, List<Step> steps, Class<?> javaType, boolean nestable) {
         this.selector = selector;
         this.steps = List.copyOf(steps);
         this.javaType = javaType;
-        this.plural = plural;
-        this.managed = managed;
         this.nestable = nestable;
         this.joins = steps.stream().anyMatch(step -> step.join() != null);
     }
@@ -159,7 +153,7 @@ final class PropertyPath {
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
         List<Step> steps = steps(attributes, compared.isAssociation() && isRowCompared(metamodel, entityType, attributes));
-        return new PropertyPath(selector, steps, javaTypeOf(entityType, attributes), compared instanceof PluralAttribute<?, ?, ?>, owner != null, isNestable(metamodel, entityType, attributes));
+        return new PropertyPath(selector, steps, javaTypeOf(entityType, attributes), isNestable(metamodel, entityType, attributes));
     }
 
     /**
@@ -374,7 +368,7 @@ final class PropertyPath {
      * @return {@code true} for the elements of a collection, {@code false} otherwise
      */
     boolean plural() {
-        return plural;
+        return attribute().isCollection();
     }
 
     /**
@@ -383,7 +377,7 @@ final class PropertyPath {
      * @return {@code true} for a managed type, {@code false} for a basic one
      */
     boolean managed() {
-        return managed;
+        return navigableType(attribute()) != null;
     }
 
     /**
@@ -394,7 +388,7 @@ final class PropertyPath {
      * @return {@code true} for values a database orders, {@code false} otherwise
      */
     boolean ordered() {
-        if (!managed || Temporal.class.isAssignableFrom(javaType)) {
+        if (!managed() || Temporal.class.isAssignableFrom(javaType)) {
             return true;
         }
         return attribute() instanceof SingularAttribute<?, ?> singular && singular.getType() instanceof EmbeddableType<?> type
@@ -538,7 +532,7 @@ final class PropertyPath {
                 factor *= COLLECTION_FACTOR;
             }
         }
-        return plural ? attributes + factor : attributes;
+        return plural() ? attributes + factor : attributes;
     }
 
     /**
@@ -594,7 +588,7 @@ final class PropertyPath {
      * @return {@code true} if an entity whose collection is empty matches, {@code false} otherwise
      */
     boolean matchesOwnEmpty() {
-        return plural && steps.get(steps.size() - 1).join() == LEFT && associations() == 0 && collections().findAny().isEmpty();
+        return plural() && steps.get(steps.size() - 1).join() == LEFT && associations() == 0 && collections().findAny().isEmpty();
     }
 
     /**
@@ -639,11 +633,11 @@ final class PropertyPath {
     PropertyPath orEmpty() {
         List<Step> orEmpty = new ArrayList<>(steps);
         orEmpty.set(steps.size() - 1, new Step(attribute(), LEFT));
-        return new PropertyPath(selector, orEmpty, javaType, plural, managed, nestable && collections().findAny().isPresent());
+        return new PropertyPath(selector, orEmpty, javaType, nestable && collections().findAny().isPresent());
     }
 
     private PropertyPath behind(int position) {
-        return new PropertyPath(selector, steps.subList(position, steps.size()), javaType, plural, managed, nestable);
+        return new PropertyPath(selector, steps.subList(position, steps.size()), javaType, nestable);
     }
 
     /**
