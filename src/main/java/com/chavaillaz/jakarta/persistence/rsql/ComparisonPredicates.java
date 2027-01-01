@@ -246,6 +246,8 @@ final class ComparisonPredicates {
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Predicate order(RsqlComparison comparison, Ordering ordering, IntPredicate matching) {
         Path<Comparable<Object>> path = comparison.orderedPath();
+        // Even against a null, since not every database orders a large object
+        comparison.requireNoLargeObject();
         Object value = comparison.value();
         if (value instanceof Enum<?> constant) {
             return path.in(Stream.of(constant.getDeclaringClass().getEnumConstants())
