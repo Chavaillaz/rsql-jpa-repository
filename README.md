@@ -117,8 +117,10 @@ A blank or `null` query falls back to `findAll`/`count()`.
 RSQL filtering and sorting share the very same `searchableProperties()` override of the repository: an RSQL
 selector must either be one of the declared public names, or already be the entity attribute path one of them is
 aliased to — so `roaster==...` works, and so does `roaster.name==...` since `roaster` already exposes it, but a path
-that is the target of no declared property is rejected. When `searchableProperties()` is not overridden, every
-attribute of the entity is reachable as is, nested and collection properties included, such as `notes.flavour`.
+that is the target of no declared property is rejected. A selector spelled like a declared name always designates that
+property, even if another one is aliased to an attribute of the same name. When `searchableProperties()` is not
+overridden, every attribute of the entity is reachable as is, nested and collection properties included, such as
+`notes.flavour`.
 
 A selector is then resolved against the metamodel, attribute by attribute, and each of them is navigated as its
 kind requires: an association is joined, a collection has its elements compared one by one, and an embeddable is
