@@ -357,4 +357,16 @@ class RsqlFilterTest extends HibernateTest {
                 .withMessage("Cannot filter with an RSQL query nesting its parentheses deeper than %d levels", RsqlDialect.MAX_NESTING_DEPTH);
     }
 
+    @Test
+    @DisplayName("refuses a query too long to be parsed in reasonable time, before parsing it")
+    void refusesATooLongQuery() {
+        String query = "name==" + "x".repeat(499_994);
+
+        assertThatNoException().isThrownBy(() -> RsqlDialect.DEFAULT.parse(query));
+        assertThatIllegalArgumentException()
+                .as("the parser takes seconds to read an argument of a few megabytes")
+                .isThrownBy(() -> RsqlDialect.DEFAULT.parse(query + "x"))
+                .withMessage("Cannot filter with an RSQL query of more than 500000 characters");
+    }
+
 }
