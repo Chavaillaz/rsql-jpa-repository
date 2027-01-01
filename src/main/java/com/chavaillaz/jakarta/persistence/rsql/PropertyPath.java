@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
@@ -43,7 +42,6 @@ import org.hibernate.persister.collection.CollectionPersister;
 import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.query.sqm.mutation.internal.cte.CteMutationStrategy;
 import org.hibernate.query.sqm.mutation.spi.SqmMultiTableMutationStrategy;
-import org.hibernate.sql.ast.spi.query.from.SqlAstJoinType;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -88,15 +86,12 @@ final class PropertyPath {
 
     private final Class<?> javaType;
 
-    private final boolean nestable;
-
     private final boolean joins;
 
-    private PropertyPath(String selector, List<Step> steps, Class<?> javaType, boolean nestable) {
+    private PropertyPath(String selector, List<Step> steps, Class<?> javaType) {
         this.selector = selector;
         this.steps = List.copyOf(steps);
         this.javaType = javaType;
-        this.nestable = nestable;
         this.joins = steps.stream().anyMatch(step -> step.join() != null);
     }
 
@@ -144,7 +139,7 @@ final class PropertyPath {
 
         Attribute<?, ?> compared = attributes.get(attributes.size() - 1);
         List<Step> steps = steps(attributes, compared.isAssociation() && isRowCompared(metamodel, entityType, attributes));
-        return new PropertyPath(selector, steps, javaTypeOf(compared), isNestable(metamodel, entityType, attributes));
+        return new PropertyPath(selector, steps, javaTypeOf(compared));
     }
 
     /**
@@ -222,34 +217,6 @@ final class PropertyPath {
             collectionBehind = collectionBehind || (attribute.isCollection() && !last);
         }
         return List.of(steps);
-    }
-
-    /**
-     * Tells whether each collection of a path can be looked up in a subquery starting from an entity or a join of the
-     * query it belongs to. Hibernate left joins a softly deleted collection whatever it is asked, which it does not
-     * support there.
-     *
-     * @param metamodel  The metamodel the attributes were looked up in
-     * @param entityType The type of the managed entity, which the path starts from
-     * @param attributes The attributes of the path, in order
-     * @return {@code true} if the collections can be looked up that way, {@code false} otherwise
-     */
-    private static boolean isNestable(Metamodel metamodel, Class<?> entityType, List<Attribute<?, ?>> attributes) {
-        return IntStream.range(0, attributes.size())
-                .filter(position -> attributes.get(position).isCollection())
-                .mapToObj(position -> mappingOf(metamodel, entityType, attributes.subList(0, position + 1)))
-                .noneMatch(PropertyPath::isLeftJoined);
-    }
-
-    /**
-     * Tells whether Hibernate left joins a collection whatever it is asked, as it does a softly deleted one.
-     *
-     * @param collection The mapping of the collection
-     * @return {@code false} if the collection is joined as it is asked, {@code true} otherwise
-     */
-    private static boolean isLeftJoined(@Nullable ModelPart collection) {
-        return !(collection instanceof PluralAttributeMapping mapping)
-                || mapping.determineSqlJoinType(null, SqlAstJoinType.INNER, false) != SqlAstJoinType.INNER;
     }
 
     /**
@@ -364,42 +331,8 @@ final class PropertyPath {
         return joins;
     }
 
-    /**
-     * Tells whether a comparison has to require the element its property is read from. An entity having none is compared
-     * as well where Hibernate left joins the collection, by a {@code null}, or by the key of a deleted element where a
-     * join table still holds it.
-     *
-     * @param metamodel   The metamodel this path was resolved against
-     * @param entityType  The type of the managed entity, which this path starts from
-     * @param matchesNull {@code true} if the comparison may match a property having no value, {@code false} otherwise
-     * @return {@code true} if the comparison may match an entity having no element, {@code false} otherwise
-     */
-    boolean needsElement(Metamodel metamodel, Class<?> entityType, boolean matchesNull) {
-        OptionalInt last = collections().max();
-        if (last.isEmpty()) {
-            return false;
-        }
-        int behind = last.getAsInt() + 1;
-        List<Attribute<?, ?>> attributes = navigated();
-        ModelPart collection = mappingOf(metamodel, entityType, attributes.subList(0, behind));
-        return isLeftJoined(collection) && (matchesNull || isElementKey(collection, attributes.get(behind)));
-    }
-
     private List<Attribute<?, ?>> navigated() {
         return steps.stream().<Attribute<?, ?>>map(Step::attribute).toList();
-    }
-
-    /**
-     * Tells whether an attribute of the elements of a collection belongs to the key a join table holds them by.
-     *
-     * @param collection The mapping of the collection
-     * @param attribute  The attribute of the elements
-     * @return {@code true} if the attribute is read from the join table, {@code false} if it is read from the element
-     */
-    private static boolean isElementKey(@Nullable ModelPart collection, Attribute<?, ?> attribute) {
-        return collection instanceof PluralAttributeMapping mapping
-                && mapping.getElementDescriptor() instanceof EntityAssociationMapping element
-                && element.getTargetKeyPropertyNames().contains(attribute.getName());
     }
 
     /**
@@ -551,14 +484,15 @@ final class PropertyPath {
 
     /**
      * Tells whether what this path goes through can be joined on a root other paths start from as well, a collection
-     * being looked up in a subquery from there. It is not where Hibernate does not support it, nor where an association
-     * leads to a single collection: its elements belong to every entity having that association, and PostgreSQL would
-     * read them again for each of these entities, until it has found enough of them for a page.
+     * being looked up in a subquery from there. It is not where an empty collection of the entity matches, as Hibernate
+     * then finds none of those an embeddable holds, nor where an association leads to a single collection: its elements
+     * belong to every entity having that association, and PostgreSQL would read them again for each of these entities,
+     * until it has found enough of them for a page.
      *
      * @return {@code true} if the path can share a root, {@code false} if it needs one of its own
      */
     boolean sharesRoot() {
-        return !leadsToCollection() || (nestable && (associations() == 0 || behindCollection() != null));
+        return !leadsToCollection() || behindCollection() != null || (associations() == 0 && !matchesOwnEmpty());
     }
 
     /**
@@ -578,24 +512,23 @@ final class PropertyPath {
      * @return The rest of this path, or {@code null} when nothing is left to look up in another subquery
      */
     @Nullable PropertyPath behindCollection() {
-        return nestable && collections().count() > 1 ? behind(collections().findFirst().orElseThrow() + 1) : null;
+        return collections().count() > 1 ? behind(collections().findFirst().orElseThrow() + 1) : null;
     }
 
     /**
      * Gets this path for a comparison matching an empty collection as well: its elements are left joined, so that the
-     * compared value is {@code null} when there is none. Hibernate does not support that in a subquery starting from an
-     * entity or a join of the query it belongs to, unless the path goes through another collection first.
+     * compared value is {@code null} when there is none.
      *
      * @return The corresponding path to the elements of the same collection
      */
     PropertyPath orEmpty() {
         List<Step> orEmpty = new ArrayList<>(steps);
         orEmpty.set(steps.size() - 1, new Step(attribute(), LEFT));
-        return new PropertyPath(selector, orEmpty, javaType, nestable && collections().findAny().isPresent());
+        return new PropertyPath(selector, orEmpty, javaType);
     }
 
     private PropertyPath behind(int position) {
-        return new PropertyPath(selector, steps.subList(position, steps.size()), javaType, nestable);
+        return new PropertyPath(selector, steps.subList(position, steps.size()), javaType);
     }
 
     /**

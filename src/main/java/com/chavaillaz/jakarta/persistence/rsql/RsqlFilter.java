@@ -11,12 +11,9 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaDelete;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
-import jakarta.persistence.criteria.Path;
-import jakarta.persistence.criteria.PluralJoin;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
-import jakarta.persistence.metamodel.EntityType;
 import jakarta.persistence.metamodel.Metamodel;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -62,8 +59,8 @@ import org.hibernate.query.criteria.JpaTreatedPath;
  * ignores a row that is softly deleted, hidden or missing, which counts as none then, and one to an association mapped
  * by an entity sharing the identifier. So is one going from an association to a collection, and to no further one: every
  * entity having that association shares the elements, which are joined there rather than looked up again for each of
- * these entities until a page is full. So is any comparison leading to a collection within an alternative of an OR, or
- * to a softly deleted one, and one asking whether the first collection it leads to is empty.
+ * these entities until a page is full. So is any comparison leading to a collection within an alternative of an OR, and
+ * one asking whether the first collection it leads to is empty.
  * <p>
  * The associations can also be joined on the very root of a query that allows it, as a search or a count does, see
  * {@link #toJoinedPredicate(CriteriaBuilder, CommonAbstractCriteria, Root)}.
@@ -296,9 +293,7 @@ public final class RsqlFilter<E> {
         boolean matchesNull = matchesNull(predicate, node.getArguments());
         // No element of a collection is null, so that a comparison matching what has no value asks for an empty one
         PropertyPath property = resolved.plural() && matchesNull ? resolved.orEmpty() : resolved;
-        // The predicate of an application may match what has no value as well
-        boolean elementRequired = property.needsElement(metamodel, entityType, matchesNull || custom);
-        ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect, elementRequired);
+        ResolvedComparison comparison = new ResolvedComparison(node, predicate, dialect);
         // An enumeration is ordered by listing its constants
         boolean listed = property.javaType().isEnum() && orders(predicate);
         int arguments = listed ? property.javaType().getEnumConstants().length : node.getArguments().size();
@@ -489,13 +484,11 @@ public final class RsqlFilter<E> {
      * A comparison of an RSQL query along with the predicate of its operator, to build wherever the property it
      * compares is navigated from.
      *
-     * @param node            The comparison node
-     * @param predicate       The predicate of the operator
-     * @param dialect         The dialect the query is translated with
-     * @param elementRequired {@code true} if the predicate may match an entity having no element of the collection its
-     *                        property is reached through, {@code false} otherwise
+     * @param node      The comparison node
+     * @param predicate The predicate of the operator
+     * @param dialect   The dialect the query is translated with
      */
-    private record ResolvedComparison(ComparisonNode node, ComparisonPredicate predicate, RsqlDialect dialect, boolean elementRequired) {
+    private record ResolvedComparison(ComparisonNode node, ComparisonPredicate predicate, RsqlDialect dialect) {
 
         /**
          * Builds the predicate of the comparison on a root it shares with others, left joining the associations its
@@ -550,49 +543,13 @@ public final class RsqlFilter<E> {
         private Predicate toPredicate(PropertyPath path, CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, From<?, ?> from) {
             RsqlComparison comparison = new RsqlComparison(node, path, dialect, criteriaBuilder, query, from);
             try {
-                Predicate matching = predicate.toPredicate(comparison);
-                return elementRequired ? criteriaBuilder.and(matching, hasElement(comparison)) : matching;
+                return predicate.toPredicate(comparison);
             } catch (PersistenceException e) {
                 // What the persistence provider raises for a comparison it cannot build, such as the lowering of a
                 // string it does not hold as text, a large object or a number behind a converter, whatever the
                 // argument: nothing here has reached the database yet, so that a refusal can only be the filter
                 throw comparison.unsupported(e);
             }
-        }
-
-        /**
-         * Builds the predicate telling whether the compared property is read from an element of the last collection it is
-         * reached through, rather than from none where Hibernate left joins that collection.
-         *
-         * @param comparison The comparison to the property
-         * @return The corresponding predicate
-         */
-        private static Predicate hasElement(RsqlComparison comparison) {
-            Path<?> path = comparison.parent();
-            while (!(path instanceof PluralJoin<?, ?, ?> element)) {
-                path = path.getParentPath();
-            }
-            return isPresent(comparison.criteriaBuilder(), comparison.query(), element);
-        }
-
-        /**
-         * Builds the predicate telling whether a left joined element exists. An entity is looked up, a join table still
-         * holding the key of a deleted one, and treated as what it is, since Hibernate otherwise takes its identifier for
-         * what the join table refers to, which may be another unique column.
-         *
-         * @param <T>             The type of the element
-         * @param criteriaBuilder The builder to create the predicate with
-         * @param query           The query the predicate belongs to
-         * @param join            The join of the element
-         * @return The corresponding predicate
-         */
-        private static <T> Predicate isPresent(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, PluralJoin<?, ?, T> join) {
-            // Treated as a path, Hibernate taking any join it is asked to treat for the one of an association
-            Path<T> element = join;
-            return join.getModel().getElementType() instanceof EntityType<T> type
-                    ? exists(criteriaBuilder, query, matching -> criteriaBuilder.equal(matching.from(type), criteriaBuilder.treat(element, type.getJavaType())))
-                    // Negated within a conjunction, since Hibernate otherwise asks each column of an embeddable for a value
-                    : criteriaBuilder.not(criteriaBuilder.and(criteriaBuilder.isNull(element)));
         }
 
         private static From<?, ?> correlate(Subquery<?> subquery, From<?, ?> from) {

@@ -222,9 +222,7 @@ class RsqlFilterMappingTest extends HibernateTest {
     }
 
     /**
-     * Hibernate left joins a softly deleted collection, which it does not support in a subquery starting from an entity
-     * of the query, and which gives a crate having no element a null to compare. The key in a join table tells nothing
-     * then, outliving a deleted element.
+     * A join table still holds the key of a softly deleted element.
      */
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"inspections.grade", "sharedInspections.grade", "certifiedInspections.grade", "checks.grade", "batch.inspections.grade", "inspections.crate.importer.name"})
@@ -402,8 +400,8 @@ class RsqlFilterMappingTest extends HibernateTest {
     }
 
     /**
-     * Hibernate does not support the left join an empty collection is found with in a subquery starting from an entity
-     * of the query, and finds nothing instead where an embeddable holds the collection.
+     * Hibernate drops the left join an empty collection is found with in a subquery starting from an entity of the
+     * query, where an embeddable holds the collection, and finds nothing.
      */
     @Test
     @DisplayName("asks with a null whether a collection of an embeddable is empty")
