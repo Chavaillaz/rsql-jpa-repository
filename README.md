@@ -151,13 +151,18 @@ read as; compare an attribute of its elements instead, as `roaster.coffees.name=
   as text is compared as that text.
 - **`=in=` and `=out=`** compare a property to a list of exact values, no pattern involved, such as
   `origin=in=(Ethiopia,Panama)`. An empty list matches nothing, and an empty exclusion everything. A `null` in a list
-  matches the entities having no such value, and leaves them out in an exclusion.
+  matches the entities having no such value.
 - **`=null=` and `=notnull=`** take no argument and match the entities having no such value, or one, as `==null`
   and `!=null` do. What is behind an association the entity does not have is no value either, so that
   `roaster.name==null` matches the entities having no roaster, along with those whose roaster has no name. Behind a
   collection, the value is the one of an element: `notes.flavour==null` matches the entities having a note without
   flavour, not those having no note. A collection of basic values has no value when it is empty: `certifications==null`
   matches the entities holding no certification, and `certifications!=null` those holding one.
+
+The entities having no value match neither `!=` nor an `=out=` whose list is not empty, whether it holds a `null` or
+not: `decafLabel!=Swiss` leaves out the coffees without a label, which `decafLabel!=Swiss,decafLabel==null` finds as
+well. On a collection, both match as soon as one element differs: `notes.flavour!=Citrus` finds a coffee having a citrus
+and a floral note, but none without any note.
 
 A text held in a column of fixed length is compared without the spaces padding it, as long as its attribute is mapped to
 such a column, with `@JdbcTypeCode(SqlTypes.CHAR)` or `SqlTypes.NCHAR`. Hibernate takes any other one for an ordinary
