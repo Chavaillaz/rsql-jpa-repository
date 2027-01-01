@@ -105,6 +105,27 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
     }
 
     /**
+     * Translates an RSQL query into criteria for a search, a cursor or a count, which a repository method can combine
+     * with a restriction or criteria of its own, such as {@code search(restriction, toSearchCriteria(rsql), pageable)}.
+     * They join the associations of the query, as {@link #search(String, Pageable)} does.
+     * <p>
+     * Use {@link #toCriteria(Node)} instead for a deletion, which cannot be joined and would delete every entity for a
+     * blank query, and for a query taking a lock: Hibernate may lock the entities of a joined one in a further
+     * statement, which does not check again that they match.
+     *
+     * @param rsql The RSQL query, {@code null} or blank to match every entity
+     * @return The corresponding criteria
+     * @throws RSQLParserException      if the query is not valid RSQL, or uses an operator the dialect does not hold
+     * @throws IllegalArgumentException if the query is one the entities cannot be filtered with
+     */
+    protected Criteria<E> toSearchCriteria(@Nullable String rsql) {
+        if (isBlank(rsql)) {
+            return (criteriaBuilder, query, root) -> criteriaBuilder.conjunction();
+        }
+        return toJoinedCriteria(parse(rsql));
+    }
+
+    /**
      * Translates an RSQL query for a search or a count of this repository, which selects or counts nothing but the
      * matching entities without any lock, so that the associations of the query are joined on it.
      *
@@ -136,10 +157,10 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
 
     /**
      * Translates an RSQL query into criteria, which a repository method can also combine with a restriction or
-     * criteria of its own, such as {@code search(restriction, toCriteria(parse(rsql)), pageable)}.
+     * criteria of its own, such as {@code deleteAll(restriction, toCriteria(parse(rsql)))}.
      * <p>
      * The criteria join nothing on the query they restrict, which can therefore take a lock or delete the entities.
-     * A search or a count of this repository does neither, and joins the associations of the RSQL query instead.
+     * A search or a count does neither: {@link #toSearchCriteria(String)} joins the associations of the query instead.
      * <p>
      * They refuse to restrict a deletion looking for an element of a collection the entity holds in a table of its own,
      * be it an element collection or an association with a join table: Hibernate empties that table for the matching

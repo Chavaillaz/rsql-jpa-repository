@@ -31,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
@@ -464,6 +465,48 @@ class CoffeeRsqlSearchTest extends HibernateTest {
         @Override
         protected RsqlDialect rsqlDialect() {
             return DIALECT;
+        }
+
+    }
+
+    @ParameterizedTest(name = "[{0}]")
+    @NullSource
+    @ValueSource(strings = {"", "   "})
+    @DisplayName("finds the whole scope of a repository method when the query is null or blank")
+    void findsTheWholeScopeWhenBlank(String rsql) {
+        PaginationResult<CoffeeEntity> result = withRepository(ScopedRepositoryJpa.class, repository ->
+                repository.searchFromOrigin(ETHIOPIA, rsql, Pageable.of(0, 10)));
+
+        assertThat(namesOf(result)).containsExactly(HARRAR, SIDAMO, YIRGACHEFFE);
+    }
+
+    @Test
+    @DisplayName("joins the associations of a query combined with the scope of a repository method, which it cannot escape")
+    void joinsAnAssociationWithinAScope() {
+        recordStatements();
+
+        PaginationResult<CoffeeEntity> result = withRepository(ScopedRepositoryJpa.class, repository ->
+                repository.searchFromOrigin(ETHIOPIA, "roaster==\"Moka Brothers\",strength=gt=4", Pageable.of(0, 1)));
+
+        assertThat(namesOf(result)).containsExactly(HARRAR);
+        assertThat(result.totalItems()).as("Sidamo is the only other strong coffee from Ethiopia").isEqualTo(2);
+        assertThat(statements())
+                .as("the count and the page, neither of which reads the coffees again")
+                .hasSize(2)
+                .allSatisfy(sql -> assertThat(sql).doesNotContain("exists").containsOnlyOnce(" roaster "));
+    }
+
+    /**
+     * Restricts the coffees to an origin the API consumers cannot escape, whatever they search for.
+     */
+    private static class ScopedRepositoryJpa extends CoffeeRepositoryJpa {
+
+        ScopedRepositoryJpa(EntityManager entityManager) {
+            super(entityManager);
+        }
+
+        PaginationResult<CoffeeEntity> searchFromOrigin(String origin, String rsql, Pageable pageable) {
+            return search(Restriction.equal(CoffeeEntity_.origin, origin), toSearchCriteria(rsql), pageable);
         }
 
     }
