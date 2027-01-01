@@ -501,6 +501,21 @@ class RsqlFilterMappingTest extends HibernateTest {
         assertThat(ids("manifest==null")).containsExactly(2L);
     }
 
+    @Test
+    @DisplayName("compares a list an attribute converter stores in a single column to null only")
+    void comparesAListHeldInAColumn() {
+        Crate stamped = crate(1);
+        stamped.stamps = List.of("Mombasa", "Trieste");
+        persist(stamped, crate(2));
+
+        assertThat(ids("stamps==null")).containsExactly(2L);
+        assertThat(ids("stamps!=null")).containsExactly(1L);
+        assertThat(ids("stamps=in=(null)")).containsExactly(2L);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> ids("stamps==Mombasa"))
+                .withMessage("Cannot filter on property stamps with argument 'Mombasa', not a valid List");
+    }
+
     /**
      * The metamodel of JPA reports such an attribute as an {@link Object}, which no argument is read as.
      */
@@ -675,6 +690,9 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Lob
         @Convert(converter = ReversingConverter.class)
         private @Nullable String manifest;
+
+        @Convert(converter = JoiningConverter.class)
+        private @Nullable List<String> stamps;
 
         @ManyToOne(fetch = LAZY)
         private @Nullable Region region;
@@ -856,6 +874,21 @@ class RsqlFilterMappingTest extends HibernateTest {
         @Override
         public @Nullable String convertToEntityAttribute(@Nullable String column) {
             return StringUtils.trim(column);
+        }
+
+    }
+
+    @Converter
+    static class JoiningConverter implements AttributeConverter<List<String>, String> {
+
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable List<String> attribute) {
+            return attribute == null ? null : String.join(",", attribute);
+        }
+
+        @Override
+        public @Nullable List<String> convertToEntityAttribute(@Nullable String column) {
+            return column == null ? null : List.of(column.split(","));
         }
 
     }
