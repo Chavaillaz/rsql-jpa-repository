@@ -23,9 +23,7 @@ import java.nio.charset.Charset;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.temporal.Temporal;
-import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 
 import cz.jirutka.rsql.parser.ast.ComparisonNode;
 import cz.jirutka.rsql.parser.ast.ComparisonOperator;
@@ -521,13 +519,9 @@ public final class RsqlComparison {
     }
 
     /**
-     * Reads an argument as the given type, with the {@link ArgumentParser} of the dialect, refusing beforehand
-     * what no query should run with, whatever that parser is:
-     * <ul>
-     *     <li>a collection or a map as a whole, {@code null} included, which no argument compares to and which
-     *     the persistence provider may only refuse once it renders the statement;</li>
-     *     <li>an argument holding a NUL character, which PostgreSQL refuses in any text, failing the statement.</li>
-     * </ul>
+     * Reads an argument as the given type, with the {@link ArgumentParser} of the dialect, refusing beforehand,
+     * whatever that parser is, one holding a NUL character, which PostgreSQL refuses in any text, failing the statement.
+     * <p>
      * The {@code null} literal of the RSQL convention, whatever its case, is read as {@code null} rather than
      * handed over to the parser, so that {@code ==} and {@code !=} compare the property to nothing.
      * <p>
@@ -545,9 +539,6 @@ public final class RsqlComparison {
      */
     public @Nullable Object parse(String argument, Class<?> type) {
         Class<?> target = primitiveToWrapper(type);
-        if (Collection.class.isAssignableFrom(target) || Map.class.isAssignableFrom(target)) {
-            throw new IllegalArgumentException("Cannot filter on collection property " + selector());
-        }
         requireNoNul(argument);
         if (isNull(argument)) {
             return null;
