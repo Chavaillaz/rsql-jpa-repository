@@ -23,13 +23,8 @@ updates:
         update-types: [ "version-update:semver-major" ]
       - dependency-name: "com.chavaillaz:light-jpa-repository"
         update-types: [ "version-update:semver-major" ]
-      # The other APIs the library is written against, and the libraries an application gets with it, for the same
-      # reason
+      # The CDI API the module of the library needs, and the libraries an application gets with it, for the same reason
       - dependency-name: "jakarta.cdi:jakarta.cdi-api"
-        update-types: [ "version-update:semver-major" ]
-      - dependency-name: "jakarta.inject:jakarta.inject-api"
-        update-types: [ "version-update:semver-major" ]
-      - dependency-name: "jakarta.transaction:jakarta.transaction-api"
         update-types: [ "version-update:semver-major" ]
       - dependency-name: "io.github.nstdio:rsql-parser"
         update-types: [ "version-update:semver-major" ]
