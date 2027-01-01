@@ -26,7 +26,7 @@ import com.chavaillaz.jakarta.persistence.repository.Sort;
  * {@link IllegalArgumentException} a {@code 400 Bad Request} is answered to: one naming a property that is not
  * searchable or that the entities cannot be filtered on, comparing one to an argument no query should run with,
  * naming more attributes than its {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect dialect} allows, holding
- * more than 2,000 arguments, or nesting its parentheses deeper than
+ * more than 2,000 arguments or 500,000 characters, or nesting its parentheses deeper than
  * {@link com.chavaillaz.jakarta.persistence.rsql.RsqlDialect#MAX_NESTING_DEPTH} levels. A malformed expression raises the
  * {@link RSQLParserException} of the parser instead.
  *

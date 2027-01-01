@@ -139,8 +139,9 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
 
     /**
      * Parses an RSQL query into the nodes {@link #toCriteria(Node)} translates, with the
-     * {@link RsqlDialect#parse(String) dialect of the repository}, which refuses a query nesting its parentheses
-     * deeper than {@link RsqlDialect#MAX_NESTING_DEPTH} levels before the parser recurses into them.
+     * {@link RsqlDialect#parse(String) dialect of the repository}, which refuses a query of more than 500,000
+     * characters, or nesting its parentheses deeper than {@link RsqlDialect#MAX_NESTING_DEPTH} levels, before the
+     * parser reads it.
      * <p>
      * Parse the queries sent by the API consumers with this method rather than with the
      * {@link RsqlDialect#parser() parser} itself, whose stack a few kilobytes of parentheses are enough to
@@ -149,7 +150,7 @@ public abstract class AbstractRsqlRepository<E extends Identifiable<I>, I> exten
      * @param rsql The RSQL query to parse
      * @return The corresponding nodes
      * @throws RSQLParserException      if the query is not valid RSQL, or uses an operator the dialect does not hold
-     * @throws IllegalArgumentException if the query nests its parentheses too deeply
+     * @throws IllegalArgumentException if the query is too long or nests its parentheses too deeply
      */
     protected Node parse(String rsql) {
         return rsqlDialect().parse(rsql);

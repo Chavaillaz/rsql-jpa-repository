@@ -64,6 +64,12 @@ public final class RsqlDialect {
      */
     public static final int MAX_NESTING_DEPTH = 64;
 
+    /**
+     * The number of characters an RSQL query may hold, far more than a filter needs: the time the parser takes to read
+     * an argument or a selector grows with the square of its length, and reaches seconds from a few megabytes on.
+     */
+    private static final int MAX_LENGTH = 500_000;
+
     private final Map<ComparisonOperator, ComparisonPredicate> predicates;
 
     private final ArgumentParser argumentParser;
@@ -266,17 +272,20 @@ public final class RsqlDialect {
     }
 
     /**
-     * Parses an RSQL query into the nodes a {@link RsqlFilter} is resolved from, refusing a query nesting its
-     * parentheses deeper than {@value #MAX_NESTING_DEPTH} levels before the parser recurses into them. The message
-     * refusing a query is shortened when it repeats a long part of it.
+     * Parses an RSQL query into the nodes a {@link RsqlFilter} is resolved from, refusing a query of more than 500,000
+     * characters, or nesting its parentheses deeper than {@value #MAX_NESTING_DEPTH} levels, before the parser reads
+     * it. The message refusing a query is shortened when it repeats a long part of it.
      *
      * @param rsql The RSQL query to parse
      * @return The corresponding nodes
      * @throws RSQLParserException      if the query is not valid RSQL, or uses an operator this dialect does not hold
-     * @throws IllegalArgumentException if the query nests its parentheses deeper than {@value #MAX_NESTING_DEPTH}
-     *                                  levels
+     * @throws IllegalArgumentException if the query holds more than 500,000 characters, or nests its parentheses deeper
+     *                                  than {@value #MAX_NESTING_DEPTH} levels
      */
     public Node parse(String rsql) {
+        if (rsql.length() > MAX_LENGTH) {
+            throw new IllegalArgumentException("Cannot filter with an RSQL query of more than %d characters".formatted(MAX_LENGTH));
+        }
         requireNestingDepth(rsql);
         try {
             return parser.parse(rsql);
